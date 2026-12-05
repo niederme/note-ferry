@@ -134,10 +134,32 @@ final class CodexUsageReader {
     }
 }
 
+enum NoteTitle {
+    // The heading starts with the note's date as YYYYMMDD and one space, for example
+    // "20261202 Weekly sync". It is added at render time, never by the model.
+    static func prefixed(_ title: String, date: Date, timeZone: TimeZone = .current) -> String {
+        hasDatePrefix(title) ? title : stamp(date, timeZone: timeZone) + " " + title
+    }
+
+    static func stamp(_ date: Date, timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let day = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d%02d%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0)
+    }
+
+    static func hasDatePrefix(_ title: String) -> Bool {
+        let characters = Array(title.prefix(9))
+        return characters.count == 9 && characters[8] == " "
+            && characters[..<8].allSatisfy { $0.isASCII && $0.isNumber }
+    }
+}
+
 enum NoteRenderer {
     private static let previewMarker = NSAttributedString.Key("me.nieder.note-ferry.preview-marker")
     // Real empty paragraphs carry the spacing through a paste. Paragraph margins are zero.
-    static func render(_ note: Summary) -> NSAttributedString {
+    // With a date, the title line starts with that date (see NoteTitle). summary.json keeps the raw title.
+    static func render(_ note: Summary, date: Date? = nil, timeZone: TimeZone = .current) -> NSAttributedString {
         let result = NSMutableAttributedString(string: "")
         let body = NSFont.systemFont(ofSize: 14)
         let style = NSMutableParagraphStyle()
@@ -174,7 +196,8 @@ enum NoteRenderer {
                 append(clean(item.text) + softReturn + "\n", paragraph: paragraph)
             }
         }
-        append(clean(note.title) + "\n", font: .boldSystemFont(ofSize: 24))
+        let title = date.map { NoteTitle.prefixed(clean(note.title), date: $0, timeZone: timeZone) } ?? clean(note.title)
+        append(title + "\n", font: .boldSystemFont(ofSize: 24))
         if !note.subtitle.isEmpty { append(clean(note.subtitle) + "\n") }
         section("Key takeaways", note.takeaways)
         section("Action items", note.actions)
