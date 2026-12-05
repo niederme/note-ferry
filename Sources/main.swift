@@ -6,11 +6,12 @@ let isDevelopmentBuild = Bundle.main.object(forInfoDictionaryKey: "NFDevelopment
 if arguments.count == 4 && arguments[1] == "--summarize-file" {
     do {
         let source = try String(contentsOfFile: arguments[2], encoding: .utf8)
+        let summaryDate = Date() // Captured before the model runs, so a run past midnight keeps its day.
         let summary = try CodexRunner().run(transcript: source, resources: Bundle.main.resourceURL!, model: ProviderSettings.shared.codexModel)
         let base = URL(fileURLWithPath: arguments[3])
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try JSONEncoder().encode(summary).write(to: base.appendingPathComponent("summary.json"), options: .atomic)
-        let rendered = NoteRenderer.render(summary)
+        let rendered = NoteRenderer.render(summary, date: summaryDate)
         try NoteRenderer.rtf(rendered).write(to: base.appendingPathComponent("summary.rtf"), options: .atomic)
         try NoteRenderer.plainText(rendered).write(to: base.appendingPathComponent("summary.txt"), atomically: true, encoding: .utf8)
         print("Summary, rich text, and plain text saved. Clipboard untouched.")
@@ -123,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var completedChunks = 0
     var totalChunks = 0
     var raw: String?
+    var summaryDate: Date?
     var resultContext = ""
     var interview: InterviewWindow?
     var interviewUsage = InterviewUsage()
@@ -805,6 +807,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         self.interviewUsage = interviewUsage
         snapshot = initialClipboard
         raw = text; rich = nil; lastWrite = nil
+        summaryDate = Date() // The title's date. Captured now, so a summary that finishes after midnight keeps its day.
         let answers = InterviewSession.summaryText(clarifications)
         resultContext = [SummaryContext.normalized(context), answers.isEmpty ? "" : "Clarifications\n" + answers].filter { !$0.isEmpty }.joined(separator: "\n\n")
         let token = UUID(); jobID = token
@@ -883,7 +886,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
     func display(_ note: Summary) {
-        displayRich(NoteRenderer.render(note))
+        displayRich(NoteRenderer.render(note, date: summaryDate ?? Date()))
     }
     func copyWhenReady() {
         guard let rich else { return }

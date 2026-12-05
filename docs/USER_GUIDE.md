@@ -62,7 +62,7 @@ Both options use spaced native lists, preserve a newer clipboard, and offer **Re
 
 ## Working with summaries
 
-Summaries include key takeaways, action items, and detailed topic sections, with bold headings and spaced bullets. Open questions and unclear transcription details are called out when relevant. Review important details, since AI summaries can contain mistakes.
+Summaries include key takeaways, action items, and detailed topic sections, with bold headings and spaced bullets. The title starts with the date the summary was made, written as YYYYMMDD, for example “20261202 Weekly sync”. Open questions and unclear transcription details are called out when relevant. Review important details, since AI summaries can contain mistakes.
 
 - Before summarizing, use the small **Context (optional)** field beneath the transcript to supply names, terminology, or background. It is open by default and can be collapsed. For example: “NOVA is our planning tool. Jamie leads the project.” Context is limited to 1,000 characters and applies to this summary only. It works with Apple Intelligence, Codex, and Claude. **Format only** ignores it.
 - Context stays available after cancellation or an error. Collapsing the field keeps it included; empty the field to omit it. **Clear**, pasting new text over a result, or quitting discards it. It is not saved as a glossary.

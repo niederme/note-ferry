@@ -123,6 +123,28 @@ final class MockClaudeURLProtocol: URLProtocol {
         check(decoded.string.contains("José’s café") && decoded.string.contains("🧭"), "Unicode lost")
         check(decoded.string.contains("\n\n\nAction items\n\n"), "Missing two blank paragraphs before a section and one after")
         check(!decoded.string.contains("Transcription notes"), "Empty sections should be omitted")
+        // The heading starts with the summary's date as YYYYMMDD and one space, in the user's time zone.
+        let iso = ISO8601DateFormatter()
+        let newYork = TimeZone(identifier: "America/New_York")!
+        func day(_ stamp: String, _ zone: TimeZone? = nil) -> String { NoteTitle.stamp(iso.date(from: stamp)!, timeZone: zone ?? newYork) }
+        check(day("2026-12-02T23:59:59-05:00") == "20261202", "Date before midnight moved to the next day")
+        check(day("2026-12-03T00:00:00-05:00") == "20261203", "Date at midnight stayed on the previous day")
+        check(day("2026-12-31T23:30:00-05:00") == "20261231", "New Year's Eve in New York became the next year")
+        check(day("2026-12-31T23:30:00-05:00", TimeZone(identifier: "UTC")!) == "20270101", "Time zone was ignored at the year boundary")
+        check(day("2026-03-08T01:59:00-05:00") == "20260308" && day("2026-03-08T03:00:00-04:00") == "20260308", "Daylight saving start changed the date")
+        check(day("2026-11-01T01:30:00-04:00") == "20261101" && day("2026-11-01T01:30:00-05:00") == "20261101", "Daylight saving end changed the date")
+        let started = iso.date(from: "2026-12-02T09:00:00-05:00")!
+        check(NoteTitle.prefixed("Weekly sync", date: started, timeZone: newYork) == "20261202 Weekly sync", "Title prefix is not YYYYMMDD and one space")
+        check(NoteTitle.prefixed("20261202 Weekly sync", date: started, timeZone: newYork) == "20261202 Weekly sync", "Title got a second date prefix")
+        check(NoteTitle.prefixed("2026 planning", date: started, timeZone: newYork) == "20261202 2026 planning", "A title starting with a number was mistaken for a date prefix")
+        let retried = iso.date(from: "2026-12-04T10:00:00-05:00")!
+        check(NoteTitle.prefixed("Weekly sync", date: retried, timeZone: newYork) == "20261204 Weekly sync", "A retry on a later day did not use its own date")
+        let dated = NoteRenderer.render(note, date: started, timeZone: newYork)
+        check(dated.string.hasPrefix("20261202 Launch planning\n"), "Rendered heading lacks the date prefix")
+        check(dated.string.dropFirst(9) == rendered.string, "Date prefix changed anything besides the heading")
+        check(NoteRenderer.plainText(dated).hasPrefix("20261202 Launch planning\n"), "Plain text heading lacks the date prefix")
+        let encoded = String(decoding: try JSONEncoder().encode(note), as: UTF8.self)
+        check(encoded.contains("\"title\":\"Launch planning\""), "summary.json should keep the raw title")
         check(decoded.string.contains("deferred.\u{2028}\nEvidence:"), "Soft return between bullets did not survive RTF round trip")
         check(!decoded.string.contains("claimed.\u{2028}"), "Last bullet should retain the existing section spacing")
         let heading = (decoded.string as NSString).range(of: "Action items")
