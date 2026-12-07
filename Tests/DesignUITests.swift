@@ -66,6 +66,9 @@ verify(controller.primaryButton.isEnabled == true, "Summarize is unavailable wit
 let commandOrder = controller.commandBar.arrangedSubviews.map(ObjectIdentifier.init)
 let formatItem = NSMenuItem(title: "Format Only", action: #selector(AppDelegate.formatInput), keyEquivalent: "")
 verify(controller.validateMenuItem(formatItem), "Format menu unavailable with input")
+let copyMarkdownItem = NSMenuItem(title: "Copy Markdown", action: #selector(AppDelegate.copyMarkdown), keyEquivalent: "")
+verify(!controller.validateMenuItem(copyMarkdownItem), "Copy Markdown available before there is a result")
+verify(NSApp.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Copy Markdown") != nil, "Edit menu has no Copy Markdown")
 try capture(controller.window, "input")
 controller.operation = .codex
 controller.mode = .processing
@@ -89,6 +92,7 @@ verify(controller.commandBar.arrangedSubviews.map(ObjectIdentifier.init) == comm
 verify(!controller.contextExpanded, "Result forces secondary context open")
 verify(!controller.validateMenuItem(formatItem), "Format menu operates on read-only result")
 verify(controller.primaryButton.title == "Copy summary", "Result primary action is not Copy")
+verify(controller.validateMenuItem(copyMarkdownItem) && controller.resultMarkdown == SummaryMarkdown.markdown(summary, date: controller.summaryDate ?? Date()), "Copy Markdown does not offer the summary as Markdown")
 try capture(controller.window, "result")
 controller.window.setContentSize(NSSize(width: 620, height: 560))
 try capture(controller.window, "result-compact")

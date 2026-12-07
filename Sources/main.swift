@@ -131,6 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var clarificationRetry: (source: String, context: String, provider: SummaryProvider, answers: [Clarification], usage: InterviewUsage)?
     var snapshot: ClipboardSnapshot?
     var rich: NSAttributedString?
+    /// The current result as Markdown, for Edit > Copy Markdown.
+    var resultMarkdown: String?
     var lastWrite: Int?
     var jobID: UUID?
     var timer: Timer?
@@ -361,6 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Copy Markdown", action: #selector(copyMarkdown), keyEquivalent: "").target = self
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu; menu.addItem(editItem)
@@ -392,6 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             return mode == .result || (mode == .input && summaryBlockReason == nil)
         case #selector(formatInput): return mode == .input && hasText
         case #selector(newTranscript): return mode != .processing && (hasText || !contextEditor.string.isEmpty)
+        case #selector(copyMarkdown): return mode == .result && resultMarkdown != nil
         case #selector(copyContext): return mode == .result && !resultContext.isEmpty && operation != .format
         case #selector(restoreClipboard): return mode == .result && snapshot != nil && lastWrite == NSPasteboard.general.changeCount
         case #selector(toggleContext):
@@ -462,7 +466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         preview.undoManager?.removeAllActions()
         clearContext()
         updatingText = false
-        raw = nil; rich = nil; snapshot = nil; lastWrite = nil
+        raw = nil; rich = nil; resultMarkdown = nil; snapshot = nil; lastWrite = nil
         showInputControls()
         window?.makeFirstResponder(preview)
     }
@@ -655,7 +659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             preview.textStorage?.setAttributes(inputAttributes, range: NSRange(location: 0, length: preview.textStorage?.length ?? 0))
             preview.typingAttributes = inputAttributes
             updatingText = false
-            rich = nil
+            rich = nil; resultMarkdown = nil
         }
         showInputControls()
     }
@@ -688,6 +692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 let rendered = try MarkdownFormatter.render(text)
                 snapshot = originalClipboard
                 raw = text; lastWrite = nil
+                resultMarkdown = text
                 displayRich(rendered)
                 copyWhenReady()
             } catch { showError(error) }
@@ -806,7 +811,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     func beginSummary(_ action: Operation, text: String, context: String, clarifications: [Clarification], interviewUsage: InterviewUsage, initialClipboard: ClipboardSnapshot, claudeKey: String?, claudeWorkspaceID: String?, codexModel: String?) {
         self.interviewUsage = interviewUsage
         snapshot = initialClipboard
-        raw = text; rich = nil; lastWrite = nil
+        raw = text; rich = nil; resultMarkdown = nil; lastWrite = nil
         summaryDate = Date() // The title's date. Captured now, so a summary that finishes after midnight keeps its day.
         let answers = InterviewSession.summaryText(clarifications)
         resultContext = [SummaryContext.normalized(context), answers.isEmpty ? "" : "Clarifications\n" + answers].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -886,6 +891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
     func display(_ note: Summary) {
+        resultMarkdown = SummaryMarkdown.markdown(note, date: summaryDate ?? Date())
         displayRich(NoteRenderer.render(note, date: summaryDate ?? Date()))
     }
     func copyWhenReady() {
@@ -987,6 +993,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if let interview { interview.cancel(); return }
         runner?.cancel(); claudeRunner?.cancel(); localTask?.cancel()
         cancelButton.isEnabled = false; detail.stringValue = "Cancelling…"
+    }
+    @objc func copyMarkdown() {
+        guard mode == .result, let resultMarkdown else { return }
+        do {
+            let beforeCopy = ClipboardSnapshot(.general)
+            let backup = lastWrite == beforeCopy.changeCount ? snapshot : beforeCopy
+            guard try NoteCopy.copyMarkdown(resultMarkdown, to: .general, expectedChange: beforeCopy.changeCount) else {
+                detail.stringValue = "Your clipboard changed while copying. Choose Copy Markdown to try again."
+                return
+            }
+            snapshot = backup
+            lastWrite = NSPasteboard.general.changeCount; restoreButton.isHidden = snapshot == nil
+            detail.stringValue = "Markdown copied."
+        } catch { showError(error) }
     }
     @objc func copySummary() {
         guard mode == .result, let rich else { return }

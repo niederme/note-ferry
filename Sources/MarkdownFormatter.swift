@@ -7,6 +7,9 @@ enum MarkdownFormatter {
         let kind: Kind
         var text: String
         var quoteDepth: Int = 0
+        /// A paragraph written on the line right after a # heading, with no blank line between.
+        /// It renders with no spacer, so a summary's subtitle sits under its title as in NoteRenderer.
+        var followsTitle = false
     }
 
     static func render(_ source: String) throws -> NSAttributedString {
@@ -40,6 +43,7 @@ enum MarkdownFormatter {
                     if case .list = blocks[index - 1].kind {} else { spacer("\n") }
                 case .task:
                     if case .task = blocks[index - 1].kind {} else { spacer("\n") }
+                case .paragraph where block.followsTitle: break
                 default: spacer("\n")
                 }
             }
@@ -339,6 +343,7 @@ enum MarkdownFormatter {
                 for index in quoted.indices { quoted[index].quoteDepth += 1 }
                 blocks.append(contentsOf: quoted); continue
             }
+            let start = index
             var body = [line]; index += 1
             while index < lines.count && !lines[index].trimmingCharacters(in: .whitespaces).isEmpty && setextLevel(lines[index]) == nil && !isSpecial(index) && !(plainTextInput && body.last.map(endsCompleteThought) == true) {
                 body.append(lines[index]); index += 1
@@ -346,7 +351,9 @@ enum MarkdownFormatter {
             if index < lines.count, let level = setextLevel(lines[index]) {
                 blocks.append(Block(kind: .heading(level), text: joined(body))); index += 1
             } else {
-                blocks.append(Block(kind: .paragraph, text: plainTextInput ? plainLines(body) : joined(body)))
+                var paragraph = Block(kind: .paragraph, text: plainTextInput ? plainLines(body) : joined(body))
+                if start > 0, case .heading(1)? = blocks.last?.kind, lines[start - 1].range(of: "^ {0,3}# ", options: .regularExpression) != nil { paragraph.followsTitle = true }
+                blocks.append(paragraph)
             }
         }
         return blocks

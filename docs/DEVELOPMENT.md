@@ -74,6 +74,7 @@ make build     # Rebuild build/Note Ferry.app; use BUILD_APP_PATH below if it is
 make test      # Run the automated checks
 ./scripts/test-interview-ui.sh  # Exercise the interview sheet with synthetic model responses
 ./scripts/test-design-ui.sh     # Check setup, bottom actions, recovery, and compact layouts
+./scripts/test-autosave.sh      # Force quit a typing process and check autosave lost at most about a second (about 70 s)
 make install   # Build and install in ~/Applications
 ```
 
@@ -85,6 +86,11 @@ The default ad-hoc `make build` marks the local app as **Development** in its wi
 | --- | --- |
 | `Sources/main.swift` | AppKit interface and clipboard workflow |
 | `Sources/MarkdownFormatter.swift` | Local Markdown parsing and Notes-friendly rich text |
+| `Sources/SummaryMarkdown.swift` | Summary to editable Markdown that renders like `NoteRenderer` |
+| `Sources/NoteCopy.swift` | Copy and Copy Markdown for notes kept as Markdown |
+| `Sources/LibraryModel.swift` | 3.0 Core Data model, built in code, following CloudKit's schema rules |
+| `Sources/LibraryStore.swift` | 3.0 local note library: notes, sources, folders, revisions, Recently Deleted |
+| `Sources/Autosave.swift` | Autosave timing: a second after a pause and at least once a second while typing |
 | `Sources/Core.swift` | Summary model, renderer, clipboard helpers, and Codex runner |
 | `Sources/CodexDiscovery.swift` | Codex and Node runtime discovery for GUI launches |
 | `Sources/LocalSummarizer.swift` | On-device Apple Intelligence summarizer and text chunking |

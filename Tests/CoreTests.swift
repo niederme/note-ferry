@@ -34,9 +34,9 @@ final class MockClaudeURLProtocol: URLProtocol {
 
 @main struct CoreTests {
     static var checks = 0
-    static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+    static func check(_ condition: @autoclosure () throws -> Bool, _ message: String) {
         checks += 1
-        guard condition() else { fatalError(message) }
+        do { guard try condition() else { fatalError(message) } } catch { fatalError("\(message): \(error)") }
     }
     static func rejects(_ body: () throws -> Void, _ message: String) {
         do { try body(); fatalError(message) } catch { checks += 1 }
@@ -45,6 +45,7 @@ final class MockClaudeURLProtocol: URLProtocol {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         try codexDiscoveryTests(root: root)
         try interviewTests(root: root)
+        try libraryTests(root: root)
         let preferencesSuite = "me.nieder.note-ferry.tests.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: preferencesSuite)!
         defer { preferences.removePersistentDomain(forName: preferencesSuite) }
