@@ -53,7 +53,7 @@ func capture(_ window: NSWindow, _ name: String) throws {
 
 let testApplication = NSApplication.shared
 testApplication.setActivationPolicy(.prohibited)
-UserDefaults.standard.register(defaults: ["hasCompletedProviderOnboarding": true])
+UserDefaults.standard.register(defaults: ["hasCompletedProviderOnboarding": true, "historyChoice": "dontKeep"])
 let controller = AppDelegate()
 controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
 controller.window.setContentSize(NSSize(width: 840, height: 720))

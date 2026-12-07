@@ -60,6 +60,22 @@ Both options use spaced native lists, preserve a newer clipboard, and offer **Re
 
 **Format only** preserves the original wording and formats the structure already present in your text. It keeps plain-text line breaks and adds a blank line between complete sentences or questions entered on separate lines. In Markdown documents, ordinary soft-wrapped lines continue to follow Markdown rules.
 
+## Keep your notes
+
+The first time you open Note Ferry 3.0, it asks whether to keep your notes. Nothing is saved until you choose **Keep my notes**. Choose **Don’t keep notes** and Note Ferry works as before.
+
+With notes kept, the window has three columns: folders, a list of notes, and the open note. Notes save as you type, on this Mac only. There’s no Save command.
+
+- **⌘N** starts a new note, in the selected folder. A note with no text is never kept.
+- **⇧⌘N** makes a folder. Drag notes onto a folder to move them, or Control-click a note and choose **Move to**.
+- **Search** matches titles, notes and kept source text.
+- **Summary** and **Source** switch between a note’s summary and the text it came from. Editing the source marks the summary as possibly out of date until you summarize again.
+- **Edit > Undo Summarize** puts back the note as it was before its last summary.
+- Deleted notes, and sources that aren’t kept, wait in **Recently Deleted** for 30 days. Control-click to recover them or delete them now.
+- **⌃⌘S** shows or hides the sidebar.
+
+**Settings > History & Privacy** turns history and **Keep source text** on or off, empties Recently Deleted, and deletes all history. Turning history off keeps notes you already have until you delete them.
+
 ## Working with summaries
 
 Summaries include key takeaways, action items, and detailed topic sections, with bold headings and spaced bullets. The title starts with the date the summary was made, written as YYYYMMDD, for example “20261202 Weekly sync”. Open questions and unclear transcription details are called out when relevant. Review important details, since AI summaries can contain mistakes.

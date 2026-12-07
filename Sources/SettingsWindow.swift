@@ -15,6 +15,14 @@ extension ProviderSettings: ClaudeCredentialStore {}
 
 final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
     var onChange: (() -> Void)?
+    /// Setup finished (Get Started or Use Format Only), so the history step can follow.
+    var onSetupComplete: (() -> Void)?
+    enum HistoryCommand { case emptyRecentlyDeleted, deleteDiscardedSources, deleteAllHistory }
+    var history = HistorySettings.shared
+    /// Keep note history or Keep source text changed.
+    var onHistoryChange: (() -> Void)?
+    /// Runs a History & Privacy command, asking first where needed. Returns what to report, or nil if cancelled.
+    var onHistoryCommand: ((HistoryCommand) -> String?)?
     private let settings: ProviderSettings
     private let credentials: ClaudeCredentialStore
     private let keyVerifier: ClaudeKeyVerifier
@@ -56,6 +64,10 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
     private let getKeyButton = NSButton(title: "Get an API key ↗", target: nil, action: nil)
     private let keyStatus = NSTextField(wrappingLabelWithString: "")
     private let keyInstructions = NSTextField(wrappingLabelWithString: "")
+    private let historySection = NSStackView()
+    let keepHistoryToggle = NSButton(checkboxWithTitle: "Keep note history", target: nil, action: nil)
+    let keepSourceToggle = NSButton(checkboxWithTitle: "Keep source text", target: nil, action: nil)
+    private let historyButtons = NSStackView()
     private let doneButton = NSButton(title: "Done", target: nil, action: nil)
     private let setupButton = NSButton(title: "Run Setup Again…", target: nil, action: nil)
     private let formatOnlyButton = NSButton(title: "Use Format Only", target: nil, action: nil)
@@ -86,6 +98,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         showFeedback("")
         picker.selectItem(withTag: SummaryProvider.allCases.firstIndex(of: settings.defaultProvider) ?? 0)
         interviewToggle.state = settings.clarificationInterviewEnabled ? .on : .off
+        refreshHistory()
         refresh()
         window?.center()
         window?.makeKeyAndOrderFront(nil)
@@ -230,6 +243,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         interviewToggle.target = self; interviewToggle.action = #selector(interviewChanged)
         settingsBody.addArrangedSubview(interviewToggle)
         label("Adds time and model usage. You can skip questions when they appear.", in: settingsBody, secondary: true)
+        makeHistorySection()
         feedback.font = .systemFont(ofSize: 12); feedback.isHidden = true
         root.addArrangedSubview(feedback)
         feedback.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
@@ -264,6 +278,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
             : "Choose how your text is processed. You can change this for each text."
         intro.isHidden = !onboarding
         settingsBody.isHidden = welcome
+        historySection.isHidden = onboarding
         setupButton.isHidden = onboarding
         backButton.isHidden = !onboarding || welcome
         formatOnlyButton.isHidden = !onboarding
@@ -330,7 +345,57 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         keyCheckGeneration += 1
         clearKeyFields(); pendingKeyForVerification = nil
         settings.hasCompletedOnboarding = true
+        let finishedSetup = onboarding
         window?.orderOut(nil); onChange?()
+        if finishedSetup { onSetupComplete?() }
+    }
+
+    // MARK: History & Privacy
+
+    private func makeHistorySection() {
+        configure(historySection, spacing: 8)
+        settingsBody.addArrangedSubview(historySection)
+        historySection.widthAnchor.constraint(equalTo: settingsBody.widthAnchor).isActive = true
+        let separator = NSBox(); separator.boxType = .separator
+        historySection.addArrangedSubview(separator)
+        separator.widthAnchor.constraint(equalTo: historySection.widthAnchor).isActive = true
+        let title = NSTextField(labelWithString: "History & Privacy")
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        historySection.addArrangedSubview(title)
+        keepHistoryToggle.target = self; keepHistoryToggle.action = #selector(historyChanged)
+        historySection.addArrangedSubview(keepHistoryToggle)
+        label("Notes save as you work, on this Mac only. Turning this off keeps notes you already have until you delete them.", in: historySection, secondary: true)
+        keepSourceToggle.target = self; keepSourceToggle.action = #selector(historyChanged)
+        historySection.addArrangedSubview(keepSourceToggle)
+        label("When off, a note’s source moves to Recently Deleted after its summary and is removed after 30 days.", in: historySection, secondary: true)
+        historyButtons.orientation = .vertical; historyButtons.alignment = .leading; historyButtons.spacing = 6
+        for (title, command) in [("Empty Recently Deleted…", HistoryCommand.emptyRecentlyDeleted),
+                                 ("Delete Discarded Sources Now…", .deleteDiscardedSources),
+                                 ("Delete All History…", .deleteAllHistory)] {
+            let button = HistoryCommandButton(title: title, target: self, action: #selector(runHistoryCommand(_:)))
+            button.command = command
+            button.bezelStyle = .rounded
+            historyButtons.addArrangedSubview(button)
+        }
+        historySection.addArrangedSubview(historyButtons)
+    }
+
+    func refreshHistory() {
+        keepHistoryToggle.state = history.isOn ? .on : .off
+        keepSourceToggle.state = history.keepSourceText ? .on : .off
+        keepSourceToggle.isEnabled = history.isOn
+    }
+
+    @objc private func historyChanged() {
+        history.choice = keepHistoryToggle.state == .on ? .keep : .dontKeep
+        history.keepSourceText = keepSourceToggle.state == .on
+        refreshHistory()
+        onHistoryChange?()
+    }
+
+    @objc private func runHistoryCommand(_ sender: HistoryCommandButton) {
+        guard let command = sender.command, let message = onHistoryCommand?(command) else { return }
+        showFeedback(message)
     }
     @objc private func interviewChanged() {
         settings.clarificationInterviewEnabled = interviewToggle.state == .on
@@ -516,4 +581,8 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         feedback.isHidden = message.isEmpty
         feedback.textColor = isError ? .systemRed : .secondaryLabelColor
     }
+}
+
+final class HistoryCommandButton: NSButton {
+    var command: ProviderSettingsWindow.HistoryCommand?
 }
