@@ -583,13 +583,174 @@ app.showError(AppError.message("Claude returned 401."))
 verify(app.otherProviderButton.isHidden && app.retryButton.title == "Retry", "Another provider is offered for an error that isn't about availability")
 app.clearRecovery()
 
+// The Summary state is the live Markdown editor (S15). Edits autosave, and Copy always starts from the Markdown.
+func append(_ text: String, to view: NSTextView) {
+    view.window?.makeFirstResponder(view)
+    view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+    view.insertText(text, replacementRange: view.selectedRange())
+}
+app.confirmHistoryCommand = { _, _, _ in true }
+app.library!.sidebar.select(.all)
+app.newNote()
+type("Editor check. Sam will book the venue and Priya will draft the agenda.", into: app.preview)
+let editID = app.currentNoteID!
+app.operation = .codex
+app.raw = app.preview.string
+app.summaryDate = Date()
+app.prepareLibrarySummary(date: app.summaryDate!)
+app.display(summary)
+app.recordLibrarySummary(summary, usage: nil)
+let editor = app.summaryEditor.textView
+let generatedBody = try store.note(editID).bodyMarkdown
+verify(app.isEditingSummary && !app.summaryEditor.scrollView.isHidden && app.preview.enclosingScrollView!.isHidden, "A saved summary didn't open in the live editor")
+verify(editor.string == generatedBody && editor.isEditable, "The editor doesn't hold the summary's Markdown")
+verify(editor.layoutManager is MDLayoutManager && editor.textLayoutManager == nil, "The summary editor isn't the TextKit 1 live editor")
+verify(app.window.firstResponder === editor, "The editor isn't focused when the summary opens")
+append("\n\n## Added by hand\n- Bring name tags, see https://example.com/tags", to: editor)
+verify(app.resultMarkdown == editor.string && app.resultMarkdown!.hasSuffix("https://example.com/tags"), "An edit didn't update the note's Markdown")
+verify(app.bodyAutosaver?.hasUnsavedChanges == true, "Editing the summary didn't queue a save")
+let editRevertItem = NSMenuItem(title: "Revert", action: #selector(AppDelegate.revertToGeneratedSummary), keyEquivalent: "")
+verify(app.validateMenuItem(editRevertItem), "Revert to Generated isn't offered while an edit is still saving")
+let bodyDeadline = Date().addingTimeInterval(3)
+while app.bodyAutosaver?.hasUnsavedChanges == true && Date() < bodyDeadline { spin() }
+verify(app.bodyAutosaver?.hasUnsavedChanges == false, "The summary edit didn't autosave")
+var editedNote = try store.note(editID)
+verify(editedNote.bodyMarkdown == editor.string && editedNote.isEditedSinceGenerated && editedNote.generatedMarkdown == generatedBody, "The edit wasn't saved as the note's body")
+verify(app.isEditingSummary && editor.string == editedNote.bodyMarkdown, "Autosave reloaded the editor")
+// Copy renders the Markdown with MarkdownFormatter, never the editor's display (plan regression tests, through an edit).
+let copiedRich = try app.richForCopy()!
+verify(copiedRich.string == (try MarkdownFormatter.render(editedNote.bodyMarkdown)).string, "Copy summary didn't render the edited Markdown")
+verify(copiedRich.string.contains("Added by hand") && !copiedRich.string.contains("##") && !copiedRich.string.contains("**"), "Copy summary carries Markdown syntax")
+let tagURL = (copiedRich.string as NSString).range(of: "https://example.com/tags")
+verify(tagURL.location != NSNotFound && copiedRich.attribute(.link, at: tagURL.location, effectiveRange: nil) != nil, "A bare URL typed in the editor didn't become a link in Copy")
+let titleLine = copiedRich.string.components(separatedBy: "\n")
+verify(titleLine.count > 1 && titleLine[0].hasSuffix("Launch planning") && !titleLine[1].isEmpty, "The subtitle under the # title gained a blank line in Copy")
+let editCopyMarkdownItem = NSMenuItem(title: "Copy Markdown", action: #selector(AppDelegate.copyMarkdown), keyEquivalent: "")
+verify(app.validateMenuItem(editCopyMarkdownItem) && app.resultMarkdown == editedNote.bodyMarkdown, "Copy Markdown doesn't offer the edited Markdown")
+// Markdown commands edit the source, and leaving the note saves a pending edit.
+let venue = (editor.string as NSString).range(of: "Bring")
+editor.setSelectedRange(venue)
+editor.toggleBold(nil)
+verify(editor.string.contains("**Bring** name tags") && app.bodyAutosaver?.hasUnsavedChanges == true, "Bold didn't wrap the selection")
+app.library!.open(firstID)
+verify(try store.note(editID).bodyMarkdown.contains("**Bring** name tags"), "Switching notes lost the summary edit")
+verify(try app.isEditingSummary && editor.string == store.note(firstID).bodyMarkdown, "The editor still shows the other note")
+app.library!.open(editID)
+verify(app.isEditingSummary && editor.string.contains("**Bring** name tags"), "Reopening the note didn't show the edit")
+try capture(app.window, "library-editor")
+// Summarize Again warns before replacing edits; Undo Summarize asks before dropping edits to a new summary.
+var warnedAboutEdits = false
+app.confirmReplaceEdits = { _, done in warnedAboutEdits = true; done(false) }
+app.summarizeAgain()
+verify(warnedAboutEdits && app.isEditingSummary, "Summarize Again replaced edits without warning")
+app.confirmReplaceEdits = AppDelegate.confirmReplaceEdits
+app.summaryUndo = SummaryUndo(previous: try store.note(editID), discardedSourceID: nil, sourceRevisionAfter: try store.note(editID).sourceRevisionID)
+var undoAsked = false
+app.confirmHistoryCommand = { _, _, _ in undoAsked = true; return false }
+app.undoSummarize()
+verify(try undoAsked && store.note(editID).bodyMarkdown.contains("**Bring**"), "Undo Summarize dropped edits without asking")
+app.summaryUndo = nil
+// Revert to Generated puts the editor back to the generatedBody summary.
+app.confirmHistoryCommand = { _, _, _ in true }
+append("\nUnsaved line", to: editor)
+app.revertToGeneratedSummary()
+verify(try store.note(editID).bodyMarkdown == generatedBody && editor.string == generatedBody && app.isEditingSummary, "Revert to Generated didn't reload the editor")
+// An edit made while the note is being summarized holds the new summary instead of losing the edit (S14).
+token = startRun(app, on: editID)
+show(.summary, in: app)
+verify(app.isEditingSummary, "The summary can’t be edited while the note is being summarized")
+append("\nEdited mid-run", to: editor)
+app.finish(token, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(app.heldSummaries[editID] != nil, "A summary was applied over an edit made during the run")
+verify(try store.note(editID).bodyMarkdown.hasSuffix("Edited mid-run"), "The edit made during the run was lost")
+app.heldSummaries[editID] = nil
+// Recently Deleted shows the summary read-only, in the preview.
+app.deleteCurrentNote()
+app.library!.sidebar.select(.recentlyDeleted)
+app.library!.open(editID)
+verify(app.viewingDeletedNote && !app.isEditingSummary && app.summaryEditor.scrollView.isHidden && !app.preview.isEditable, "A deleted note's summary is editable")
+app.library!.recover(editID)
+app.library!.sidebar.select(.all)
+app.library!.open(editID)
+verify(app.isEditingSummary, "A recovered note's summary isn't editable")
+// PR 47 review: a new result replaces an existing, different body, and is copied and saved as made.
+try store.saveBody(editID, markdown: "# Old body\n\nOLD TEXT THAT MUST GO")
+app.library!.open(firstID); app.library!.open(editID)
+verify(app.isEditingSummary && editor.string.contains("OLD TEXT"), "The old body isn't in the editor")
+let rerun = Summary(title: "Fresh rerun", subtitle: "Made again", takeaways: summary.takeaways, actions: summary.actions, sections: summary.sections,
+                    openQuestions: summary.openQuestions, uncertainties: summary.uncertainties)
+app.loadOpenNote(state: .source)
+app.operation = .codex
+app.raw = app.preview.string
+app.summaryDate = Date()
+app.prepareLibrarySummary(date: app.summaryDate!)
+app.mode = .processing
+app.display(rerun)
+verify(app.resultMarkdown?.contains("Fresh rerun") == true && !(app.resultMarkdown ?? "").contains("OLD TEXT"), "Showing a new result put the old body back")
+verify(app.rich?.string.contains("Fresh rerun") == true && !app.isEditingSummary, "Showing a new result dropped it before it could be copied")
+app.recordLibrarySummary(rerun, usage: nil)
+verify(try store.note(editID).bodyMarkdown.contains("Fresh rerun") && !store.note(editID).bodyMarkdown.contains("OLD TEXT"), "The rerun saved the old body")
+verify(try store.note(editID).generatedMarkdown?.contains("Fresh rerun") == true, "The rerun's generated baseline is the old body")
+verify(app.isEditingSummary && editor.string.contains("Fresh rerun") && !editor.string.contains("OLD TEXT"), "The editor shows the old body after the rerun")
+// The same for Format Only.
+try store.saveBody(editID, markdown: "# Old body\n\nOLD TEXT THAT MUST GO")
+app.loadOpenNote(state: .source)
+type("# Formatted anew\n\n- NEW ITEM", into: app.preview)
+app.operation = .format
+app.raw = app.preview.string
+app.resultMarkdown = app.preview.string
+app.displayRich(try MarkdownFormatter.render(app.preview.string))
+verify(app.resultMarkdown?.contains("NEW ITEM") == true && app.rich?.string.contains("NEW ITEM") == true, "Showing a formatted result put the old body back")
+app.recordLibraryFormat()
+verify(try store.note(editID).bodyMarkdown.contains("NEW ITEM"), "Format Only didn't save its text")
+verify(app.isEditingSummary && editor.string.contains("NEW ITEM") && !editor.string.contains("OLD TEXT"), "The editor shows the old body after Format Only")
+// Clearing the whole summary keeps the Summary state, empty, rather than sending the note back to Source.
+editor.window?.makeFirstResponder(editor)
+editor.selectAll(nil)
+editor.deleteBackward(nil)
+verify(editor.string.isEmpty && app.resultMarkdown == "", "Deleting all of the summary didn't empty it")
+app.library!.open(firstID)
+verify(try store.note(editID).bodyMarkdown.isEmpty, "The empty summary wasn't saved")
+app.library!.open(editID)
+verify(app.mode == .result && app.isEditingSummary && editor.string.isEmpty && app.noteStates.contains(.summary), "An emptied summary reopened as Source")
+append("# Written again", to: editor)
+app.library!.open(firstID); app.library!.open(editID)
+verify(editor.string == "# Written again", "Writing into an emptied summary wasn't kept")
+// PR 47 re-review: an emptied Format Only result with Keep source text off is still a note, and its
+// discarded source stays recoverable when you switch away (removeIfEmpty must leave it alone).
+history.keepSourceText = false
+app.newNote()
+type("Formatted then emptied, with no source kept", into: app.preview)
+let emptiedID = app.currentNoteID!
+app.operation = .format
+app.raw = app.preview.string
+app.resultMarkdown = app.preview.string
+app.displayRich(try MarkdownFormatter.render(app.preview.string))
+app.recordLibraryFormat()
+verify(try !store.note(emptiedID).hasSource && store.discardedSources().contains { $0.noteID == emptiedID }, "Format Only with Keep source text off didn't discard the source")
+verify(app.isEditingSummary, "The formatted note isn't in the editor")
+editor.window?.makeFirstResponder(editor)
+editor.selectAll(nil)
+editor.deleteBackward(nil)
+app.library!.open(firstID)
+verify((try? store.note(emptiedID)) != nil, "Leaving an emptied Format Only note deleted it")
+verify(try store.discardedSources().contains { $0.noteID == emptiedID && $0.text == "Formatted then emptied, with no source kept" }, "Leaving an emptied Format Only note deleted its recoverable source")
+app.library!.open(emptiedID)
+verify(app.mode == .result && app.isEditingSummary && editor.string.isEmpty, "The emptied Format Only note didn't reopen in Summary")
+history.keepSourceText = true
+
 // Turning history off returns to the single 2.1 window and keeps the library on disk.
 let keptCount = try store.notes(in: .all).count
-verify(keptCount == 10, "Expected ten notes before turning history off")
+verify(keptCount == 12, "Expected twelve notes before turning history off")
 history.choice = .dontKeep
 app.applyHistorySetting()
 verify(app.library == nil && app.columns.splitViewItems.count == 1, "Turning history off left the library showing")
 verify(app.newButton.title == "Clear", "History off doesn't use Clear")
+app.operation = .codex
+app.display(summary)
+verify(!app.isEditingSummary && app.summaryEditor.scrollView.isHidden && !app.preview.enclosingScrollView!.isHidden, "History off shows the live editor")
+app.newTranscript()
 type("Not kept", into: app.preview)
 verify(try store.notes(in: .all).count == keptCount, "History off saved a note or lost notes")
 

@@ -42,6 +42,10 @@ struct LibraryNote: Equatable {
     /// The title for list rows: the date prefix is left off because the date is shown beside it.
     var listTitle: String { NoteMarkdownTitle.withoutDatePrefix(title) }
 
+    /// The note has a Summary state: a summary or formatted text was made, even if its body was
+    /// since cleared by hand.
+    var hasResult: Bool { !bodyMarkdown.isEmpty || generatedMarkdown != nil }
+
     /// The body differs from the latest generated baseline, so Summarize again warns first.
     var isEditedSinceGenerated: Bool { generatedMarkdown.map { $0 != bodyMarkdown } ?? false }
 
@@ -51,8 +55,10 @@ struct LibraryNote: Equatable {
         return summarySourceRevisionID != sourceRevisionID
     }
 
+    /// An untouched draft: no text, and no summary or formatted text was ever made. Only such a
+    /// note is removed when it's left (a summary emptied by hand is still a note).
     var isEmpty: Bool {
-        !hasSource && bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !hasResult && !hasSource && bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && contextText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && summaryJSON == nil
     }
 }
@@ -558,6 +564,8 @@ final class LibraryStore {
     func removeIfEmpty(_ noteID: UUID) throws -> Bool {
         try perform {
             guard let note = try? self.fetchNote(noteID), try self.snapshot(note).isEmpty else { return false }
+            // A source waiting in Recently Deleted keeps its note, so it can still be put back.
+            guard try self.sourceObjects(for: noteID).allSatisfy({ $0.value(forKey: "discardedAt") == nil }) else { return false }
             do {
                 for record in try self.sourceObjects(for: noteID) { self.context.delete(record) }
                 self.context.delete(note)

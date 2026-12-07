@@ -156,6 +156,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     let noteView = NSView()
     var currentNoteID: UUID?
     var sourceAutosaver: Autosaver<SourceDraft>?
+    /// Edits to the open note's summary in the live editor (S15).
+    var bodyAutosaver: Autosaver<BodyDraft>?
+    lazy var summaryEditor = LiveMarkdownEditor.make(frame: NSRect(x: 0, y: 0, width: 680, height: 400), scrollView: EditorScrollView())
+    /// The note whose summary is in the live editor, or nil when the preview is showing.
+    var editingSummaryNoteID: UUID?
+    /// The note whose saved summary the result on screen is. Only then may the editor load it, so a
+    /// result that's showing but not yet saved is never swapped for the note's older body.
+    var savedResultNoteID: UUID?
     var autosaveFailing = false
     var summaryUndo: SummaryUndo?
     var summaryTarget: SummaryTarget?
@@ -278,11 +286,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         preview.autoresizingMask = [.width]
         preview.textContainer?.widthTracksTextView = true
         preview.textContainer?.containerSize = NSSize(width: 680, height: CGFloat.greatestFiniteMagnitude)
+        preview.usesFindBar = true
         scroll.documentView = preview
         root.addArrangedSubview(scroll)
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
         let preferredHeight = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 250)
         preferredHeight.priority = .defaultHigh; preferredHeight.isActive = true
+        configureSummaryEditor(in: root, after: scroll)
         contextSection.orientation = .vertical; contextSection.alignment = .leading; contextSection.spacing = 8
         contextButton.isBordered = false
         contextButton.font = .systemFont(ofSize: 13)
@@ -452,11 +462,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         editMenu.addItem(withTitle: "Copy Markdown", action: #selector(copyMarkdown), keyEquivalent: "").target = self
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        // S16: Find and spelling work in every state.
+        let findItem = editMenu.addItem(withTitle: "Find", action: nil, keyEquivalent: ""), findMenu = NSMenu(title: "Find")
+        for (title, key, shift, action) in [("Find…", "f", false, NSTextFinder.Action.showFindInterface), ("Find Next", "g", false, .nextMatch),
+                                            ("Find Previous", "g", true, .previousMatch), ("Use Selection for Find", "e", false, .setSearchString)] {
+            let item = findMenu.addItem(withTitle: title, action: #selector(NSResponder.performTextFinderAction(_:)), keyEquivalent: key)
+            item.tag = action.rawValue
+            if shift { item.keyEquivalentModifierMask = [.command, .shift] }
+        }
+        findItem.submenu = findMenu
+        let spellingItem = editMenu.addItem(withTitle: "Spelling and Grammar", action: nil, keyEquivalent: ""), spellingMenu = NSMenu(title: "Spelling and Grammar")
+        spellingMenu.addItem(withTitle: "Show Spelling and Grammar", action: #selector(NSText.showGuessPanel(_:)), keyEquivalent: ":")
+        spellingMenu.addItem(withTitle: "Check Document Now", action: #selector(NSText.checkSpelling(_:)), keyEquivalent: ";")
+        spellingMenu.addItem(withTitle: "Check Spelling While Typing", action: #selector(NSTextView.toggleContinuousSpellChecking(_:)), keyEquivalent: "")
+        spellingItem.submenu = spellingMenu
         editItem.submenu = editMenu; menu.addItem(editItem)
         let textItem = NSMenuItem(title: "Text", action: nil, keyEquivalent: ""), textMenu = NSMenu(title: "Text")
         textMenu.addItem(withTitle: "Summarize & Format", action: #selector(primaryAction), keyEquivalent: "\r").target = self
         let format = textMenu.addItem(withTitle: "Format Only", action: #selector(formatInput), keyEquivalent: "\r")
         format.target = self; format.keyEquivalentModifierMask = [.command, .shift]
+        textMenu.addItem(.separator())
+        // Markdown commands for the summary editor (S16). They reach it through the responder chain.
+        textMenu.addItem(withTitle: "Bold", action: #selector(MarkdownTextView.toggleBold(_:)), keyEquivalent: "b")
+        textMenu.addItem(withTitle: "Italic", action: #selector(MarkdownTextView.toggleItalic(_:)), keyEquivalent: "i")
+        textMenu.addItem(withTitle: "Add Link", action: #selector(MarkdownTextView.insertLink(_:)), keyEquivalent: "k")
         textMenu.addItem(.separator())
         textMenu.addItem(withTitle: "Copy Context", action: #selector(copyContext), keyEquivalent: "").target = self
         textMenu.addItem(withTitle: "Restore Previous Clipboard", action: #selector(restoreClipboard), keyEquivalent: "").target = self
@@ -613,6 +643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         contextHint.textColor = count > SummaryContext.maximumCharacters ? .systemRed : .secondaryLabelColor
     }
     func showInputControls() {
+        leaveSavedResult()
         mode = .input
         showingQuestions = false
         clearRecovery()
@@ -926,6 +957,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func showProcessing(_ action: Operation, text: String, since: Date = Date()) {
+        leaveSavedResult()
         clearRecovery()
         providerInfoPopover.close(); providerInfoButton.isHidden = true
         window.makeFirstResponder(preview)
@@ -1070,6 +1102,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         } catch { showError(error) }
     }
     func displayRich(_ rendered: NSAttributedString) {
+        // The live editor loads again from the saved note once the result is recorded.
+        leaveSavedResult()
         showingQuestions = false
         progress.isHidden = true
         providerInfoPopover.close(); providerInfoButton.isHidden = true
@@ -1180,8 +1214,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         } catch { showError(error) }
     }
     @objc func copySummary() {
-        guard mode == .result, let rich else { return }
+        guard mode == .result else { return }
         do {
+            guard let rich = try richForCopy() else { return }
             let beforeCopy = ClipboardSnapshot(.general)
             let backup = lastWrite == beforeCopy.changeCount ? snapshot : beforeCopy
             guard try ClipboardOutput.write(rich, to: .general, expectedChange: beforeCopy.changeCount) else {
@@ -1236,6 +1271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     func applicationWillTerminate(_ notification: Notification) {
         interview?.stop(); runner?.cancel(); claudeRunner?.cancel(); localTask?.cancel()
         try? sourceAutosaver?.flush()
+        try? bodyAutosaver?.flush()
         try? interviewAutosaver?.flush()
         leaveCurrentNote()
     }
