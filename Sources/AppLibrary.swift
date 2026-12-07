@@ -47,6 +47,10 @@ extension AppDelegate {
             save: { draft in try store.saveSource(draft.noteID, text: draft.text, context: draft.context) },
             onSaved: { [weak self] in DispatchQueue.main.async { self?.autosaveSucceeded() } },
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
+        interviewAutosaver = Autosaver<InterviewDraft>(
+            label: "me.nieder.note-ferry.interview-autosave",
+            save: { draft in try store.saveInterview(draft.noteID, json: draft.json) },
+            onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
         columns.showLibrary(controller)
         applyWindowSizing()
         // Text already in the window becomes the first note.
@@ -62,6 +66,7 @@ extension AppDelegate {
         guard flushNote() else { return false }
         leaveCurrentNote()
         sourceAutosaver = nil
+        interviewAutosaver = nil
         library = nil
         currentNoteID = nil
         summaryUndo = nil; summaryTarget = nil
@@ -104,6 +109,8 @@ extension AppDelegate {
     /// history off) must stop, and the edit stays pending. Copy Text keeps the edit too.
     @discardableResult
     func flushNote() -> Bool {
+        // Interview answers save on their own; a failure there shows in the note and keeps them pending.
+        try? interviewAutosaver?.flush()
         guard let saver = sourceAutosaver else { return true }
         while true {
             do { try saver.flush(); return true } catch {
@@ -203,7 +210,8 @@ extension AppDelegate {
     func openNote(_ id: UUID?) {
         guard canSwitchNotes else { library?.setOpenNote(currentNoteID); return }
         guard flushNote() else { library?.setOpenNote(currentNoteID); return }
-        if id != currentNoteID { leaveCurrentNote() }
+        // Undo Summarize lasts until the note is closed (S13).
+        if id != currentNoteID { leaveCurrentNote(); summaryUndo = nil }
         currentNoteID = id
         library?.setOpenNote(id)
         if id == nil { clearNoteEditor() } else { loadOpenNote(preferSource: false) }
@@ -212,49 +220,12 @@ extension AppDelegate {
 
     func reloadOpenNote() {
         guard currentNoteID != nil, canSwitchNotes, flushNote() else { return }
-        loadOpenNote(preferSource: mode == .input)
+        loadOpenNote(state: showingQuestions ? .questions : (mode == .input ? .source : nil))
     }
 
     func clearNoteEditor() {
         viewingDeletedNote = false
         newTranscript()
-        refreshLibraryControls()
-    }
-
-    /// Shows the open note: its summary or formatted text when it has one, else its source.
-    func loadOpenNote(preferSource: Bool) {
-        guard let store = libraryStore, let id = currentNoteID, let note = try? store.note(id) else {
-            currentNoteID = nil; clearNoteEditor(); return
-        }
-        let source = (try? store.source(for: id)) ?? nil
-        viewingDeletedNote = note.deletedAt != nil
-        snapshot = nil; lastWrite = nil; rich = nil; resultMarkdown = nil
-        clarificationRetry = nil
-        if !note.bodyMarkdown.isEmpty && !(preferSource && source != nil) {
-            showLibraryResult(note, source: source)
-        } else {
-            updatingText = true
-            preview.textStorage?.setAttributedString(NSAttributedString(string: source?.text ?? "", attributes: inputAttributes))
-            preview.typingAttributes = inputAttributes
-            preview.undoManager?.removeAllActions()
-            contextEditor.string = note.contextText
-            contextEditor.undoManager?.removeAllActions()
-            contextExpanded = !note.contextText.isEmpty
-            updatingText = false
-            raw = nil
-            showInputControls()
-            preview.scrollToBeginningOfDocument(nil)
-            if viewingDeletedNote {
-                preview.isEditable = false; preview.allowsTranscriptPaste = false
-                contextEditor.isEditable = false
-                detail.stringValue = "This note is in Recently Deleted. Recover it to edit or summarize it."
-                refreshCommandBar()
-            } else if note.summaryJSON != nil || note.kind == .format {
-                detail.stringValue = note.summaryMayBeOutOfDate
-                    ? "Source changed since the summary. Summarize again to update it."
-                    : "The source this note was made from."
-            }
-        }
         refreshLibraryControls()
     }
 
@@ -304,13 +275,16 @@ extension AppDelegate {
         case .claude: providerID = ProviderID.claude; model = ClaudeRunner.modelID
         default: providerID = ProviderID.codex; model = ProviderSettings.shared.codexModel
         }
-        let usageJSON = usage.flatMap { try? JSONSerialization.data(withJSONObject: ["input": $0.input, "output": $0.output]) }
-            .map { String(decoding: $0, as: UTF8.self) }
+        // Tokens when the provider reported them, and the time the summary took, for Details.
+        var usageFields: [String: Int] = ["seconds": max(0, Int(Date().timeIntervalSince(started)))]
+        if let usage { usageFields["input"] = usage.input; usageFields["output"] = usage.output }
+        let usageJSON = (try? JSONSerialization.data(withJSONObject: usageFields, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) }
         do {
             let json = String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)
             let result = SummaryResult(summaryJSON: json, markdown: resultMarkdown ?? "", providerID: providerID, model: model,
                                        usageJSON: usageJSON, startedFromRevision: target.revision)
             summaryUndo = try store.applySummary(target.noteID, result, keepSourceText: history.keepSourceText)
+            markInterviewFinished(target.noteID)
             if !history.keepSourceText { detail.stringValue += " The source moved to Recently Deleted." }
         } catch {
             detail.stringValue = "Copied, but not saved to your library: \(error.localizedDescription)"
@@ -366,23 +340,6 @@ extension AppDelegate {
     @objc func deleteCurrentNote() {
         guard let library, let id = currentNoteID, canSwitchNotes, flushNote() else { return }
         if viewingDeletedNote { library.deleteNow(id) } else { library.delete(id) }
-    }
-
-    @objc func showNoteView(_ sender: NSSegmentedControl) {
-        guard currentNoteID != nil, canSwitchNotes, flushNote() else { refreshLibraryControls(); return }
-        loadOpenNote(preferSource: sender.selectedSegment == 1)
-    }
-
-    /// The Summary/Source switch shows when the open note has both.
-    func refreshLibraryControls() {
-        let note = currentNoteID.flatMap { try? libraryStore?.note($0) }
-        let hasBoth = note.map { !$0.bodyMarkdown.isEmpty && $0.hasSource } ?? false
-        noteViewPicker.isHidden = !hasBoth
-        noteViewPicker.setLabel(note?.kind == .format ? "Formatted" : "Summary", forSegment: 0)
-        noteViewPicker.selectedSegment = mode == .result ? 0 : 1
-        noteViewPicker.isEnabled = canSwitchNotes
-        newButton.title = library == nil ? "Clear" : "New Note"
-        newButton.toolTip = library == nil ? "Clear this window so you can paste new text." : "Start a new note (⌘N)."
     }
 
     // MARK: History & Privacy commands from Settings

@@ -50,6 +50,12 @@ struct InterviewSession {
     private(set) var pending: [Clarification] = []
     private(set) var round = 0
 
+    init() {}
+    /// Picks up a saved interview where it stopped.
+    init(resuming progress: InterviewProgress) {
+        history = progress.history; pending = progress.pending; round = progress.round
+    }
+
     mutating func receive(_ batch: InterviewBatch, source: String) throws {
         let valid = try batch.validated(source: source, history: history)
         pending = valid.questions.map { Clarification(id: UUID().uuidString, question: $0, answer: "") }
@@ -94,6 +100,58 @@ struct InterviewSession {
             let previousQuestions: [Clarification]
         }
         return String(decoding: try JSONEncoder().encode(Input(source: source, context: context, previousQuestions: history)), as: UTF8.self)
+    }
+}
+
+/// An interview as saved on its note, so closing the window or quitting loses nothing (S14).
+/// Drafts and chosen options are saved as they're typed, before Continue.
+struct InterviewProgress: Codable, Equatable {
+    var provider: String
+    /// The source revision the questions were asked about, to notice a source edited since.
+    var sourceRevisionID: UUID?
+    var history: [Clarification] = []
+    var pending: [Clarification] = []
+    var round = 0
+    /// One entry per pending question: typed text, and the chosen suggestion (its index, or
+    /// the options count for Something else).
+    var drafts: [String] = []
+    var selectedOptions: [Int?] = []
+    var currentQuestion = 0
+    /// A request for questions was running when this was saved. Reopening offers Retry and
+    /// never resends by itself, so a paid request isn't repeated.
+    var awaitingResponse = false
+    /// A summary was made after this interview, so it's a record now, not a task.
+    var finished = false
+
+    var summaryProvider: SummaryProvider? { SummaryProvider(rawValue: provider) }
+    var isUnfinished: Bool { !finished }
+
+    /// The answer each pending question has so far.
+    var pendingAnswers: [String] {
+        pending.enumerated().map { index, item in
+            let draft = drafts.indices.contains(index) ? drafts[index] : ""
+            guard !item.question.options.isEmpty else { return draft }
+            guard selectedOptions.indices.contains(index), let selected = selectedOptions[index] else { return "" }
+            return selected < item.question.options.count ? item.question.options[selected] : draft
+        }
+    }
+
+    /// Everything answered so far, pending drafts included: what Summarize With These Answers uses.
+    var answersSoFar: [Clarification] {
+        history + zip(pending, pendingAnswers).map { item, answer in
+            Clarification(id: item.id, question: item.question, answer: answer.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    var hasAnswers: Bool { answersSoFar.contains { !$0.answer.isEmpty } }
+    /// The interview asked something, so the note has a Questions state.
+    var hasQuestions: Bool { !history.isEmpty || !pending.isEmpty }
+    /// Worth keeping on the note: questions, or a request that was running when the app stopped.
+    var hasContent: Bool { hasQuestions || awaitingResponse }
+
+    func json() -> String { String(decoding: (try? JSONEncoder().encode(self)) ?? Data(), as: UTF8.self) }
+    static func decode(_ json: String?) -> InterviewProgress? {
+        json.flatMap { try? JSONDecoder().decode(InterviewProgress.self, from: Data($0.utf8)) }
     }
 }
 

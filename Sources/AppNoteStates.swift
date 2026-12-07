@@ -1,0 +1,463 @@
+import AppKit
+
+/// The states a note shows: the text it was made from, the interview, and the result (S11).
+enum NoteState { case source, questions, summary }
+
+/// What the Questions state asked the next summary run to do.
+enum ResumeChoice: Equatable { case continueInterview, skip, answers }
+
+/// What the interview autosaver writes: the open note's interview, as JSON.
+struct InterviewDraft {
+    var noteID: UUID
+    var json: String?
+}
+
+/// The answer when the source changed after an interview asked its questions.
+enum InterviewSourceChoice { case carryOn, startOver, cancel }
+
+/// An interview about to run: the note it's saved on, the saved interview it picks up, and what
+/// the note had before, put back when a new interview ends without asking anything.
+struct InterviewStart {
+    var noteID: UUID?
+    var resuming: InterviewProgress?
+    var sourceRevisionID: UUID?
+    var previousJSON: String?
+}
+
+/// The note's states, the saved interview, Summarize Again and the Details popover.
+extension AppDelegate {
+    var openedNote: LibraryNote? { currentNoteID.flatMap { try? libraryStore?.note($0) } }
+
+    /// The open note's interview, when it asked anything or was waiting for questions.
+    var openInterview: InterviewProgress? {
+        InterviewProgress.decode(openedNote?.interviewJSON).flatMap { $0.hasContent ? $0 : nil }
+    }
+
+    // MARK: The saved interview (S14)
+
+    /// Saves the source, and finds the note's unfinished interview to pick up. Asks first when
+    /// the source changed since its questions. Returns nil when the person cancelled or the
+    /// source couldn't be saved.
+    func prepareInterview() -> InterviewStart? {
+        guard library != nil else { return InterviewStart() }
+        let id: UUID?
+        do { id = try saveSourceNow() } catch { showError(error); return nil }
+        guard let id, let note = try? libraryStore?.note(id) else { return InterviewStart() }
+        var start = InterviewStart(noteID: id, sourceRevisionID: note.sourceRevisionID, previousJSON: note.interviewJSON)
+        if let saved = InterviewProgress.decode(note.interviewJSON), saved.isUnfinished, saved.hasContent {
+            if let asked = saved.sourceRevisionID, asked != note.sourceRevisionID {
+                switch askInterviewSourceChanged() {
+                case .carryOn: start.resuming = saved
+                case .startOver: break
+                case .cancel: return nil
+                }
+            } else {
+                start.resuming = saved
+            }
+        }
+        return start
+    }
+
+    /// Writes where the interview ended. One that never asked anything leaves the note as it was.
+    func endInterview(_ start: InterviewStart, progress: InterviewProgress?) {
+        guard let id = start.noteID, let store = libraryStore else { return }
+        interviewAutosaver?.discard()
+        var json = start.previousJSON
+        if var progress, progress.hasQuestions {
+            progress.awaitingResponse = false
+            json = progress.json()
+        }
+        do { try store.saveInterview(id, json: json) } catch { autosaveFailed(error) }
+    }
+
+    /// Skip Questions or Summarize With These Answers: drafts become answers, and the interview
+    /// is kept as a record of what the summary used. Returns the answers to summarize with.
+    func finishSavedInterview(skipping: Bool) -> [Clarification] {
+        guard let id = currentNoteID, let store = libraryStore,
+              var progress = InterviewProgress.decode(openedNote?.interviewJSON) else { return [] }
+        let answers = skipping ? progress.history : progress.answersSoFar
+        progress.history = answers
+        progress.pending = []; progress.drafts = []; progress.selectedOptions = []
+        progress.currentQuestion = 0; progress.awaitingResponse = false
+        do { try store.saveInterview(id, json: progress.json()) } catch { autosaveFailed(error) }
+        return answers
+    }
+
+    /// A summary was saved: the interview it used is a record now, not a task.
+    func markInterviewFinished(_ id: UUID) {
+        guard let store = libraryStore, let note = try? store.note(id),
+              var progress = InterviewProgress.decode(note.interviewJSON), progress.isUnfinished else { return }
+        progress.finished = true
+        progress.awaitingResponse = false
+        _ = try? store.saveInterview(id, json: progress.json())
+    }
+
+    static func askInterviewSourceChanged() -> InterviewSourceChoice {
+        let alert = NSAlert()
+        alert.messageText = "The source changed since these questions."
+        alert.informativeText = "Carry on with your answers so far, or start over with new questions about the current source."
+        alert.addButton(withTitle: "Carry On")
+        alert.addButton(withTitle: "Start Over")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .carryOn
+        case .alertSecondButtonReturn: return .startOver
+        default: return .cancel
+        }
+    }
+
+    // MARK: Showing a state
+
+    func loadOpenNote(preferSource: Bool) { loadOpenNote(state: preferSource ? .source : nil) }
+
+    /// Shows a state of the open note. With no state given: Summary once there is one, Questions
+    /// for an unfinished interview, else Source. A missing state falls back the same way.
+    func loadOpenNote(state requested: NoteState?, allowEmptySource: Bool = false) {
+        guard let store = libraryStore, let id = currentNoteID, let note = try? store.note(id) else {
+            currentNoteID = nil; clearNoteEditor(); return
+        }
+        let source = (try? store.source(for: id)) ?? nil
+        showingQuestions = false
+        detailsPopover.close()
+        viewingDeletedNote = note.deletedAt != nil
+        snapshot = nil; lastWrite = nil; rich = nil; resultMarkdown = nil
+        clarificationRetry = nil
+        let interview = InterviewProgress.decode(note.interviewJSON).flatMap { $0.hasContent ? $0 : nil }
+        let hasBody = !note.bodyMarkdown.isEmpty
+        let state: NoteState
+        switch requested {
+        case .summary? where hasBody: state = .summary
+        case .questions? where interview != nil: state = .questions
+        case .source? where source != nil || !hasBody || allowEmptySource: state = .source
+        default:
+            if hasBody { state = .summary }
+            else if interview?.isUnfinished == true { state = .questions }
+            else { state = .source }
+        }
+        switch state {
+        case .summary: showLibraryResult(note, source: source)
+        case .questions: showQuestions(note, interview!)
+        case .source: showSourceState(note, source: source)
+        }
+        refreshLibraryControls()
+    }
+
+    func showSourceState(_ note: LibraryNote, source: LibrarySource?) {
+        updatingText = true
+        preview.textStorage?.setAttributedString(NSAttributedString(string: source?.text ?? "", attributes: inputAttributes))
+        preview.typingAttributes = inputAttributes
+        preview.undoManager?.removeAllActions()
+        contextEditor.string = note.contextText
+        contextEditor.undoManager?.removeAllActions()
+        contextExpanded = !note.contextText.isEmpty
+        updatingText = false
+        raw = nil
+        showInputControls()
+        preview.scrollToBeginningOfDocument(nil)
+        if viewingDeletedNote {
+            preview.isEditable = false; preview.allowsTranscriptPaste = false
+            contextEditor.isEditable = false
+            detail.stringValue = "This note is in Recently Deleted. Recover it to edit or summarize it."
+            refreshCommandBar()
+        } else if note.summaryJSON != nil || note.kind == .format {
+            detail.stringValue = note.summaryMayBeOutOfDate
+                ? "Source changed since the summary. Summarize again to update it."
+                : "The source this note was made from."
+        }
+    }
+
+    /// The Questions state: a read-only record of the interview, with its next steps in the
+    /// bottom bar. The editor never holds source text here, so nothing in it is saved.
+    func showQuestions(_ note: LibraryNote, _ interview: InterviewProgress) {
+        showingQuestions = true
+        mode = .input
+        clearRecovery()
+        providerInfoPopover.close()
+        progress.isHidden = true
+        providerAttribution.isHidden = true
+        contextSection.isHidden = true
+        sourceLabel.stringValue = "Questions"
+        raw = nil
+        updatingText = true
+        preview.textStorage?.setAttributedString(Self.questionsRecord(interview))
+        preview.setSelectedRange(NSRange(location: 0, length: 0))
+        preview.undoManager?.removeAllActions()
+        updatingText = false
+        preview.isEditable = false; preview.allowsTranscriptPaste = false
+        preview.setAccessibilityLabel("Questions and answers, read only")
+        (preview.enclosingScrollView as? EditorScrollView)?.showsEditingBackground = false
+        preview.scrollToBeginningOfDocument(nil)
+        if let provider = interview.summaryProvider { selectedProvider = provider }
+        if viewingDeletedNote {
+            detail.stringValue = "This note is in Recently Deleted. Recover it to continue."
+        } else if !interview.isUnfinished {
+            detail.stringValue = "The questions and answers used for this note’s summary."
+        } else if interview.awaitingResponse && interview.pending.isEmpty {
+            detail.stringValue = "Note Ferry stopped while waiting for questions. Nothing is sent again until you choose Retry Questions."
+        } else {
+            detail.stringValue = "Your answers are saved as you type. Continue the interview, or summarize now."
+        }
+        refreshCommandBar()
+    }
+
+    /// Each question with its answer. Skipped ones say so; pending ones show the draft so far.
+    static func questionsRecord(_ interview: InterviewProgress) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        let question: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.textColor]
+        let answer: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.textColor]
+        let quiet: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.secondaryLabelColor]
+        var number = 0
+        func add(_ item: Clarification, _ reply: String, emptyLabel: String) {
+            number += 1
+            if text.length > 0 { text.append(NSAttributedString(string: "\n\n", attributes: answer)) }
+            text.append(NSAttributedString(string: "\(number). \(item.question.question)\n", attributes: question))
+            let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+            text.append(NSAttributedString(string: trimmed.isEmpty ? emptyLabel : trimmed, attributes: trimmed.isEmpty ? quiet : answer))
+        }
+        for item in interview.history { add(item, item.answer, emptyLabel: "Skipped") }
+        for (item, draft) in zip(interview.pending, interview.pendingAnswers) { add(item, draft, emptyLabel: "Unanswered") }
+        if interview.awaitingResponse && interview.pending.isEmpty {
+            if text.length > 0 { text.append(NSAttributedString(string: "\n\n", attributes: answer)) }
+            text.append(NSAttributedString(string: "Waiting for more questions when Note Ferry stopped.", attributes: quiet))
+        }
+        return text
+    }
+
+    func refreshQuestionsCommandBar() {
+        let interview = openInterview
+        let unfinished = interview?.isUnfinished ?? false
+        let waiting = interview.map { $0.awaitingResponse && $0.pending.isEmpty } ?? false
+        primaryButton.title = !unfinished ? "Summarize Again" : (waiting ? "Retry Questions" : "Continue Interview")
+        primaryButton.toolTip = waiting ? "Ask for questions again. Nothing was resent automatically." : nil
+        primaryButton.isEnabled = !viewingDeletedNote && canSwitchNotes && (unfinished || openedNote?.hasSource == true)
+        window.defaultButtonCell = primaryButton.cell as? NSButtonCell
+        noteActionButton.isHidden = !unfinished
+        noteActionButton.title = interview?.hasAnswers == true ? "Summarize With These Answers" : "Skip Questions"
+        noteActionButton.toolTip = interview?.hasAnswers == true ? "Summarize now with the answers so far." : "Summarize now with no answers."
+        noteActionButton.isEnabled = !viewingDeletedNote && canSwitchNotes
+        formatButton.isHidden = true
+        providerPicker.isHidden = false; providerPicker.isEnabled = false
+        providerPicker.selectItem(withTag: SummaryProvider.allCases.firstIndex(of: selectedProvider) ?? 0)
+        providerInfoButton.isHidden = true
+        newButton.isHidden = false; newButton.isEnabled = canSwitchNotes
+        refreshLibraryControls()
+    }
+
+    func questionsPrimaryAction() {
+        guard let interview = openInterview else { return }
+        if interview.isUnfinished { runFromQuestions(.continueInterview) } else { summarizeAgain() }
+    }
+
+    /// Continue Interview, Retry Questions, Skip Questions and Summarize With These Answers all
+    /// run from the source, so the source goes back in the editor first.
+    func runFromQuestions(_ choice: ResumeChoice) {
+        guard showingQuestions, canSwitchNotes, !viewingDeletedNote, flushNote() else { return }
+        loadOpenNote(state: .source)
+        guard mode == .input, !showingQuestions else { return }
+        resumeChoice = choice
+        summarizeInput()
+        resumeChoice = nil
+    }
+
+    // MARK: Summarize Again (S13, S50)
+
+    func refreshNoteActionButton() {
+        guard library != nil, mode == .result, !viewingDeletedNote, let note = openedNote,
+              note.kind == .summary, note.summaryJSON != nil else { noteActionButton.isHidden = true; return }
+        noteActionButton.isHidden = false
+        noteActionButton.title = note.hasSource ? "Summarize Again" : "Paste New Source"
+        noteActionButton.toolTip = note.hasSource
+            ? "Summarize this note’s source again. The new summary replaces this one."
+            : "Source no longer kept. Paste a new source to summarize again."
+        noteActionButton.isEnabled = canSwitchNotes
+    }
+
+    @objc func noteAction() {
+        if showingQuestions { runFromQuestions(openInterview?.hasAnswers == true ? .answers : .skip) }
+        else { summarizeAgain() }
+    }
+
+    /// Summarizes the note's kept source again into the same note. Edits made to the summary
+    /// are only replaced after the warning (S50); Undo Summarize still brings them back.
+    @objc func summarizeAgain() {
+        guard library != nil, let id = currentNoteID, canSwitchNotes, !viewingDeletedNote, flushNote(),
+              let note = openedNote else { return }
+        guard note.hasSource else { pasteNewSource(); return }
+        let run = { [weak self] in
+            guard let self, self.currentNoteID == id, self.canSwitchNotes else { return }
+            self.loadOpenNote(state: .source)
+            guard self.mode == .input, !self.showingQuestions else { return }
+            self.summarizeInput()
+        }
+        if note.isEditedSinceGenerated {
+            confirmReplaceEdits(window) { if $0 { run() } }
+        } else {
+            run()
+        }
+    }
+
+    /// The source was discarded or purged: an empty source editor for this note, ready to paste.
+    func pasteNewSource() {
+        loadOpenNote(state: .source, allowEmptySource: true)
+        detail.stringValue = "Source no longer kept. Paste a new source, then summarize again."
+        window.makeFirstResponder(preview)
+    }
+
+    static func confirmReplaceEdits(_ window: NSWindow, _ done: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Replace your edited summary?"
+        alert.informativeText = "Summarize Again replaces this summary, including your changes to it. Edit > Undo Summarize brings them back."
+        alert.addButton(withTitle: "Cancel")  // The default button, so Return never replaces edits.
+        alert.addButton(withTitle: "Summarize Again").keyEquivalent = ""
+        alert.buttons[0].keyEquivalent = "\r"
+        alert.beginSheetModal(for: window) { done($0 == .alertSecondButtonReturn) }
+    }
+
+    // MARK: Revert to Generated
+
+    var canRevertToGenerated: Bool {
+        guard library != nil, canSwitchNotes, !viewingDeletedNote, !showingQuestions, let note = openedNote else { return false }
+        return note.isEditedSinceGenerated
+    }
+
+    @objc func revertToGeneratedSummary() {
+        guard canRevertToGenerated, let id = currentNoteID, let store = libraryStore, flushNote() else { return }
+        guard confirmHistoryCommand("Revert to the generated summary?", "Your changes to this summary are replaced by the summary as it was generated.", "Revert") else { return }
+        do {
+            try store.revertToGenerated(id)
+            loadOpenNote(state: .summary)
+            detail.stringValue = "Reverted to the generated summary."
+        } catch { showError(error) }
+        library?.reload()
+    }
+
+    // MARK: State switch
+
+    @objc func showNoteView(_ sender: NSSegmentedControl) {
+        guard currentNoteID != nil, canSwitchNotes, noteStates.indices.contains(sender.selectedSegment), flushNote() else {
+            refreshLibraryControls(); return
+        }
+        loadOpenNote(state: noteStates[sender.selectedSegment])
+    }
+
+    /// Source, Questions and Summary, for the states the open note has. Hidden with only one.
+    func refreshLibraryControls() {
+        let note = openedNote
+        var states: [NoteState] = []
+        if let note {
+            let editingSource = mode == .input && !showingQuestions
+            if note.hasSource || note.bodyMarkdown.isEmpty || editingSource { states.append(.source) }
+            if InterviewProgress.decode(note.interviewJSON)?.hasContent == true { states.append(.questions) }
+            if !note.bodyMarkdown.isEmpty { states.append(.summary) }
+        }
+        noteStates = states
+        noteViewPicker.segmentCount = states.count
+        for (index, state) in states.enumerated() {
+            let label: String
+            switch state {
+            case .source: label = "Source"
+            case .questions: label = "Questions"
+            case .summary: label = note?.kind == .format ? "Formatted" : "Summary"
+            }
+            noteViewPicker.setLabel(label, forSegment: index)
+            noteViewPicker.setWidth(0, forSegment: index)
+        }
+        noteViewPicker.isHidden = states.count < 2
+        let current: NoteState = showingQuestions ? .questions : (mode == .result ? .summary : .source)
+        noteViewPicker.selectedSegment = states.firstIndex(of: current) ?? -1
+        noteViewPicker.isEnabled = canSwitchNotes
+        detailsButton.isHidden = note == nil
+        newButton.title = library == nil ? "Clear" : "New Note"
+        newButton.toolTip = library == nil ? "Clear this window so you can paste new text." : "Start a new note (⌘N)."
+    }
+
+    // MARK: Details (S11)
+
+    func configureDetailsButton() {
+        detailsButton.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
+        detailsButton.imagePosition = .imageLeading
+        detailsButton.bezelStyle = .accessoryBarAction
+        detailsButton.controlSize = .small
+        detailsButton.target = self
+        detailsButton.action = #selector(showDetails)
+        detailsButton.toolTip = "Date, summarizer, tokens, time and Apple Notes export for this note."
+        detailsButton.setAccessibilityLabel("Note details")
+        detailsButton.isHidden = true
+        detailsPopover.behavior = .transient
+    }
+
+    @objc func showDetails() {
+        if detailsPopover.isShown { detailsPopover.close(); return }
+        guard let text = detailsText() else { return }
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: 13)
+        label.isSelectable = true
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setAccessibilityLabel("Note details")
+        let controller = NSViewController()
+        controller.view = NSView()
+        controller.view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.widthAnchor.constraint(equalToConstant: 320),
+            label.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor, constant: 16),
+            label.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor, constant: -16),
+            label.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: 16),
+            label.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor, constant: -16)
+        ])
+        detailsPopover.contentViewController = controller
+        detailsPopover.show(relativeTo: detailsButton.bounds, of: detailsButton, preferredEdge: .maxY)
+    }
+
+    /// The open note's details: its date and where it came from, the summarizer, model, tokens
+    /// and time, and its Apple Notes exports from this Mac.
+    func detailsText() -> String? {
+        guard let id = currentNoteID, let store = libraryStore, let note = try? store.note(id) else { return nil }
+        var lines: [String] = []
+        let dateOrigin: String
+        switch note.meetingDateSource {
+        case "summarized"?: dateOrigin = "set when it was first summarized"
+        case nil: dateOrigin = "the day the note was created"
+        case let other?: dateOrigin = "from \(other)"
+        }
+        lines.append("Date: \(note.date.formatted(date: .long, time: .omitted)), \(dateOrigin)")
+        lines.append("Created: \(note.createdAt.formatted(date: .abbreviated, time: .shortened))")
+        lines.append("Updated: \(note.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+        lines.append("")
+        if note.kind == .format && !note.bodyMarkdown.isEmpty {
+            lines.append("Formatted on this Mac. No AI was used.")
+        } else if let providerID = note.providerID {
+            let usage = note.usageJSON.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+            lines.append("Summarizer: \(Self.providerName(providerID))")
+            if let model = note.model, !model.isEmpty { lines.append("Model: \(model)") }
+            if let input = usage["input"] as? Int, let output = usage["output"] as? Int {
+                lines.append("Tokens: \(input.formatted()) input / \(output.formatted()) output")
+            } else {
+                lines.append("Tokens: not reported")
+            }
+            if let seconds = usage["seconds"] as? Int {
+                lines.append("Time: \(seconds / 60):\(String(format: "%02d", seconds % 60))")
+            }
+            if note.isEditedSinceGenerated { lines.append("Edited since it was generated.") }
+        } else {
+            lines.append("Not summarized yet.")
+        }
+        lines.append("")
+        let exports = (try? store.exports(for: id)) ?? []
+        if let latest = exports.first {
+            lines.append("Apple Notes: exported to \(latest.folderName) in \(latest.account) from \(latest.macName), \(latest.exportedAt.formatted(date: .abbreviated, time: .shortened))")
+            if exports.count > 1 { lines.append("Exported \(exports.count) times in all.") }
+        } else {
+            lines.append("Apple Notes: not exported yet")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func providerName(_ id: String) -> String {
+        switch id {
+        case ProviderID.appleIntelligence: return SummaryProvider.apple.displayName
+        case ProviderID.claude: return SummaryProvider.claude.displayName
+        default: return SummaryProvider.codex.displayName
+        }
+    }
+}

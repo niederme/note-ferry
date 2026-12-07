@@ -86,7 +86,7 @@ private final class InterviewStackView: NSStackView {
 }
 
 /// A session-only sheet. No clipboard or preference writes happen during the interview.
-final class InterviewWindow: NSObject, NSWindowDelegate {
+final class InterviewWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     let source: String
     let context: String
     let provider: SummaryProvider
@@ -99,6 +99,11 @@ final class InterviewWindow: NSObject, NSWindowDelegate {
     var onCancel: (() -> Void)?
     var onPresent: (() -> Void)?
     var onInitialFailure: ((Error) -> Void)?
+    /// Every change worth keeping: questions received, a draft typed, an option chosen, a request
+    /// started. The app saves it on the note so the interview survives closing and quitting.
+    var onProgress: ((InterviewProgress) -> Void)?
+    private var base: InterviewProgress
+    private var restore: InterviewProgress?
     private weak var parent: NSWindow?
     private var presented = false
     private(set) var session = InterviewSession()
@@ -126,18 +131,61 @@ final class InterviewWindow: NSObject, NSWindowDelegate {
     private var claude: ClaudeRunner?
     private var local: Task<Void, Never>?
 
-    init(source: String, context: String, provider: SummaryProvider, model: String?, apiKey: String?, workspaceID: String?, resources: URL, codexExecutable: URL? = nil) {
+    init(source: String, context: String, provider: SummaryProvider, model: String?, apiKey: String?, workspaceID: String?, resources: URL, codexExecutable: URL? = nil,
+         resuming progress: InterviewProgress? = nil, sourceRevisionID: UUID? = nil) {
         self.codexExecutable = codexExecutable
         self.source = source; self.context = context; self.provider = provider; self.model = model
         self.apiKey = apiKey; self.workspaceID = workspaceID; self.resources = resources
+        var base = progress ?? InterviewProgress(provider: provider.rawValue)
+        base.provider = provider.rawValue
+        if let sourceRevisionID { base.sourceRevisionID = sourceRevisionID }
+        self.base = base
+        if let progress {
+            session = InterviewSession(resuming: progress)
+            usage = InterviewUsage()
+            restore = progress
+        }
         super.init()
     }
 
+    /// Opens the interview. A resumed interview with questions waiting shows them with the saved
+    /// drafts and makes no request; otherwise it asks the provider for questions.
     func start(on parent: NSWindow) {
         guard self.parent == nil, !closed else { return }
         self.parent = parent
-        next()
+        if !session.pending.isEmpty { presentQuestions() } else { restore = nil; next() }
     }
+
+    /// The interview as it stands, drafts included.
+    var progress: InterviewProgress {
+        var progress = base
+        progress.history = session.history
+        progress.pending = session.pending
+        progress.round = session.round
+        if answerFields.count == session.pending.count {
+            progress.drafts = answerFields.map(\.string)
+            progress.selectedOptions = selectedOptions
+        } else {
+            progress.drafts = []; progress.selectedOptions = []
+        }
+        if let current = answerFields.firstIndex(where: { panel.firstResponder === $0 }) { progress.currentQuestion = current }
+        else if let current = choiceButtons.firstIndex(where: { group in group.contains { panel.firstResponder === $0 } }) { progress.currentQuestion = current }
+        progress.awaitingResponse = busy
+        return progress
+    }
+
+    private func reportProgress() {
+        base.currentQuestion = progress.currentQuestion
+        onProgress?(progress)
+        refreshFinishTitle()
+    }
+
+    private func refreshFinishTitle() {
+        guard nextButton.title != "Retry questions" else { return }
+        finishButton.title = progress.hasAnswers ? "Summarize With These Answers" : "Skip Questions"
+    }
+
+    func textDidChange(_ notification: Notification) { reportProgress() }
 
     private func makeWindow() {
         panel.isReleasedWhenClosed = false
@@ -287,6 +335,7 @@ final class InterviewWindow: NSObject, NSWindowDelegate {
             field.isVerticallyResizable = true; field.isHorizontallyResizable = false
             field.autoresizingMask = [.width]; field.textContainer?.widthTracksTextView = true
             field.allowsUndo = true
+            field.delegate = self
             field.setAccessibilityLabel("Your answer to question \(index + 1): \(item.question.question)")
             let fieldScroll = EditorScrollView()
             field.drawsBackground = false
@@ -297,16 +346,32 @@ final class InterviewWindow: NSObject, NSWindowDelegate {
             fieldScroll.heightAnchor.constraint(equalToConstant: 76).isActive = true
             answerFields.append(field)
         }
+        // A resumed interview gets its drafts and choices back.
+        var focus = 0
+        if let restore, restore.pending.map(\.id) == session.pending.map(\.id) {
+            for (index, field) in answerFields.enumerated() where restore.drafts.indices.contains(index) {
+                field.string = restore.drafts[index]
+            }
+            for (index, choice) in restore.selectedOptions.enumerated() where choiceButtons.indices.contains(index) {
+                guard let choice, choiceButtons[index].indices.contains(choice) else { continue }
+                selectedOptions[index] = choice
+                for (option, button) in choiceButtons[index].enumerated() { button.state = option == choice ? .on : .off }
+                answerFields[index].enclosingScrollView?.isHidden = choice != session.pending[index].question.options.count
+            }
+            focus = min(max(0, restore.currentQuestion), max(0, answerFields.count - 1))
+        }
+        restore = nil
         updateKeyLoop()
         nextButton.title = "Continue interview"
-        finishButton.title = "Finish & summarize"
+        refreshFinishTitle()
         status.stringValue = "Answers stay in this session and go only to \(provider.displayName). Continue may make another model request."
         panel.contentView?.layoutSubtreeIfNeeded()
         layoutChoices()
         content.layoutSubtreeIfNeeded()
         updateScrollHint()
         content.scroll(.zero)
-        focusQuestion(0)
+        focusQuestion(focus)
+        onProgress?(progress)
     }
 
     private func moveAnswerFocus(from field: NSTextView, forward: Bool) {
@@ -388,6 +453,7 @@ final class InterviewWindow: NSObject, NSWindowDelegate {
         panel.contentView?.layoutSubtreeIfNeeded()
         updateScrollHint()
         focusQuestion(index)
+        reportProgress()
     }
 
     private func collectAnswers() throws {
@@ -409,9 +475,10 @@ final class InterviewWindow: NSObject, NSWindowDelegate {
         do { try collectAnswers() } catch { status.stringValue = error.localizedDescription; return }
         busy = true; nextButton.isEnabled = false
         spinner.startAnimation(nil)
+        onProgress?(progress)
         if presented {
             status.stringValue = "Checking for follow-up questions…"
-            finishButton.title = "Finish & summarize"
+            refreshFinishTitle()
         }
         generation += 1
         let requestGeneration = generation
@@ -452,6 +519,7 @@ final class InterviewWindow: NSObject, NSWindowDelegate {
         busy = false; codex = nil; claude = nil; local = nil
         spinner.stopAnimation(nil); nextButton.isEnabled = true
         usage.record(tokens)
+        defer { if !closed { onProgress?(progress) } }
         do {
             let batch = try result.get()
             try session.receive(batch, source: source)

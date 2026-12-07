@@ -87,7 +87,7 @@ import AppKit
         pump { active.session.round == 2 }
         check(!button("Answers…", in: panel).isHidden, "Earlier answers cannot be reviewed")
         check(active.session.history.count == 1 && active.session.history[0].answer.contains("offer"), "Follow-up lost earlier answer")
-        button("Finish & summarize", in: panel).performClick(nil)
+        button("Summarize With These Answers", in: panel).performClick(nil)
         check(finished?.count == 2 && finished?.last?.answer == "", "Finish did not retain answered and unanswered history")
         check(totals?.tokens == TokenUsage(input: 200, output: 40), "UI token total omitted a round")
         pump { parent.attachedSheet == nil }
@@ -173,7 +173,7 @@ import AppKit
         preset.start(on: parent)
         pump { preset.session.pending.count == 1 }
         button("The proposal", in: parent.attachedSheet!).performClick(nil)
-        button("Finish & summarize", in: parent.attachedSheet!).performClick(nil)
+        button("Summarize With These Answers", in: parent.attachedSheet!).performClick(nil)
         check(finished?.first?.answer == "The proposal", "Selected radio answer was not submitted")
         pump { parent.attachedSheet == nil }
 
@@ -216,7 +216,7 @@ import AppKit
         skipped.onFinish = { values, _ in finished = values }
         skipped.start(on: parent)
         pump { skipped.session.pending.count == 1 }
-        button("Finish & summarize", in: parent.attachedSheet!).performClick(nil)
+        button("Skip Questions", in: parent.attachedSheet!).performClick(nil)
         check(finished?.count == 1 && finished?.first?.answer.isEmpty == true, "Skipping questions did not proceed without answers")
         pump { parent.attachedSheet == nil }
 
@@ -232,6 +232,37 @@ import AppKit
         check(historyButton.previousKeyView === button("Cancel", in: followupPanel), "Answer review is missing from the recovery keyboard loop")
         button("Cancel", in: followupPanel).performClick(nil)
         pump { parent.attachedSheet == nil }
+        // A saved interview reopens with its drafts and chosen option, and asks nothing until Continue (S14).
+        let freeText = Clarification(id: "q1", question: ClarificationQuestion(question: "Who sends it Friday?", excerpt: "", options: []), answer: "")
+        let choice = Clarification(id: "q2", question: ClarificationQuestion(question: "What needs review?", excerpt: "", options: ["The proposal", "The schedule"]), answer: "")
+        var saved = InterviewProgress(provider: SummaryProvider.codex.rawValue)
+        saved.pending = [freeText, choice]; saved.round = 1
+        saved.drafts = ["Jamie", ""]; saved.selectedOptions = [nil, 1]; saved.currentQuestion = 1
+        check(InterviewProgress.decode(saved.json()) == saved, "Interview progress didn't survive saving")
+        check(saved.hasAnswers && saved.answersSoFar.map(\.answer) == ["Jamie", "The schedule"], "Answers so far don't include drafts and choices")
+        let resumed = InterviewWindow(source: source, context: "", provider: .codex, model: nil, apiKey: nil, workspaceID: nil, resources: root.appendingPathComponent("Resources"),
+                                      codexExecutable: root.appendingPathComponent("Tests/does-not-exist"), resuming: saved, sourceRevisionID: UUID())
+        var reported: [InterviewProgress] = []
+        resumed.onProgress = { reported.append($0) }
+        var resumedAnswers: [Clarification]?
+        resumed.onFinish = { answers, _ in resumedAnswers = answers }
+        resumed.start(on: parent)
+        pump { parent.attachedSheet != nil }
+        let resumedPanel = parent.attachedSheet!
+        check(!resumed.progress.awaitingResponse, "Reopening a saved interview sent a request")
+        let resumedFields = descendants(resumedPanel.contentView!).compactMap { $0 as? NSTextView }.filter { $0.isEditable }
+        check(resumedFields.first?.string == "Jamie", "The saved draft wasn't restored")
+        check(button("The schedule", in: resumedPanel).state == .on, "The saved choice wasn't restored")
+        check(button("Summarize With These Answers", in: resumedPanel).isEnabled, "Finish doesn't offer the answers so far")
+        let before = reported.count
+        resumedFields[0].window?.makeFirstResponder(resumedFields[0])
+        resumedFields[0].insertText(" Rivera", replacementRange: NSRange(location: 5, length: 0))
+        check(reported.count > before && reported.last?.drafts.first == "Jamie Rivera", "Typing didn't save the draft")
+        button("Summarize With These Answers", in: resumedPanel).performClick(nil)
+        pump { resumedAnswers != nil }
+        check(resumedAnswers?.map(\.answer) == ["Jamie Rivera", "The schedule"], "Summarize With These Answers didn't use the answers so far")
+        pump { parent.attachedSheet == nil }
+
         print("Passed \(checks) interview UI checks. No real model calls or clipboard writes.")
     }
 }
