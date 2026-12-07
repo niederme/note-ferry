@@ -35,7 +35,8 @@ if arguments.count == 4 && arguments[1] == "--format-file" {
 final class TranscriptTextView: NSTextView {
     var allowsTranscriptPaste = true
     var placeholder = "Paste text here (⌘V)."
-    var prepareForPaste: (() -> Void)?
+    /// Runs before a paste. Returning false cancels the paste.
+    var prepareForPaste: (() -> Bool)?
     var copyFormattedSelection: (() -> Bool)?
     override func copy(_ sender: Any?) {
         if copyFormattedSelection?() == true { return }
@@ -43,7 +44,7 @@ final class TranscriptTextView: NSTextView {
     }
     override func paste(_ sender: Any?) {
         guard allowsTranscriptPaste else { return }
-        prepareForPaste?()
+        guard prepareForPaste?() ?? true else { return }
         super.pasteAsPlainText(sender)
     }
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
@@ -141,6 +142,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     // Note history. All nil or empty with history off.
     var history = HistorySettings.shared
     var makeLibraryStore: () throws -> LibraryStore = { try LibraryStore(directory: LibraryStore.defaultDirectory()) }
+    var libraryExists: () -> Bool = {
+        (try? LibraryStore.defaultDirectory()).map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Library.sqlite").path) } ?? false
+    }
+    var askAboutFailedSave: (Error) -> FailedSaveChoice = AppDelegate.askAboutFailedSave
+    var copyUnsavedText: (String) -> Void = { text in
+        _ = try? ClipboardOutput.writePlainText(text, to: .general, expectedChange: NSPasteboard.general.changeCount)
+    }
+    var purgeTimer: Timer?
     var library: LibraryController?
     var columns: LibrarySplitViewController!
     let noteView = NSView()
@@ -219,10 +228,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         preview.delegate = self
         preview.copyFormattedSelection = { [weak self] in self?.copySelection() ?? false }
         preview.prepareForPaste = { [weak self] in
-            guard let self, self.mode == .result else { return }
+            guard let self, self.mode == .result else { return true }
             // Pasting over a note's summary starts a new note; the summary stays in the library.
             if self.library != nil {
-                self.flushNote()
+                guard self.flushNote() else { return false }
                 self.currentNoteID = nil
                 self.summaryUndo = nil
                 self.library?.setOpenNote(nil)
@@ -231,6 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             self.preview.isEditable = true
             self.preview.selectAll(nil)
             self.preview.typingAttributes = self.inputAttributes
+            return true
         }
         preview.isEditable = true; preview.isSelectable = true; preview.isRichText = true
         preview.drawsBackground = false
@@ -351,7 +361,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         window.contentViewController = columns
         window.setFrame(frame, display: false)
         newTranscript()
-        if history.isOn { openLibrary() }
+        if history.isOn { openLibrary() } else { purgeExpiredHistory() }
+        purgeTimer = Timer.scheduledTimer(withTimeInterval: 6 * 60 * 60, repeats: true) { [weak self] _ in self?.purgeExpiredHistory() }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in

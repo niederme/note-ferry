@@ -389,6 +389,7 @@ final class LibraryStore {
             try self.check(note, result.startedFromRevision)
             var discarded: UUID?
             do {
+                note.setValue(LibraryNote.Kind.summary.rawValue, forKey: "kind")
                 note.setValue(result.summaryJSON, forKey: "summaryJSON")
                 note.setValue(result.markdown, forKey: "generatedMarkdown")
                 note.setValue(result.markdown, forKey: "bodyMarkdown")
@@ -418,6 +419,8 @@ final class LibraryStore {
             guard let active = try self.activeSourceObject(for: noteID),
                   let text = active.value(forKey: "sourceText") as? String, !text.isEmpty else { throw LibraryError.nothingToFormat }
             note.setValue(LibraryNote.Kind.format.rawValue, forKey: "kind")
+            // A summary made earlier no longer describes this body.
+            for key in ["summaryJSON", "providerID", "model", "usageJSON"] { note.setValue(nil, forKey: key) }
             note.setValue(text, forKey: "generatedMarkdown")
             note.setValue(text, forKey: "bodyMarkdown")
             note.setValue(note.value(forKey: "sourceRevisionID"), forKey: "summarySourceRevisionID")
@@ -441,6 +444,7 @@ final class LibraryStore {
             // undo, so the undo is refused instead. Nothing changes.
             guard note.value(forKey: "sourceRevisionID") as? UUID == undo.sourceRevisionAfter else { throw LibraryError.sourceChangedSinceSummary }
             let previous = undo.previous
+            note.setValue(previous.kind.rawValue, forKey: "kind")
             note.setValue(previous.summaryJSON, forKey: "summaryJSON")
             note.setValue(previous.generatedMarkdown, forKey: "generatedMarkdown")
             note.setValue(previous.bodyMarkdown, forKey: "bodyMarkdown")

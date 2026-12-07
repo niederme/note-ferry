@@ -20,7 +20,8 @@ extension AppDelegate {
     // MARK: Turning history on and off
 
     func applyHistorySetting() {
-        if history.isOn { openLibrary() } else { closeLibrary() }
+        if history.isOn { openLibrary() }
+        else if !closeLibrary() { history.choice = .keep }  // The open note couldn't be saved; history stays on.
         providerSettingsWindow.refreshHistory()
     }
 
@@ -40,6 +41,7 @@ extension AppDelegate {
         controller.onOpen = { [weak self] id in self?.openNote(id) }
         controller.onOpenNoteChanged = { [weak self] in self?.reloadOpenNote() }
         controller.onError = { [weak self] error in self?.showError(error) }
+        controller.saveOpenNote = { [weak self] in self?.flushNote() ?? true }
         library = controller
         sourceAutosaver = Autosaver<SourceDraft>(
             save: { draft in try store.saveSource(draft.noteID, text: draft.text, context: draft.context) },
@@ -52,9 +54,12 @@ extension AppDelegate {
         refreshLibraryControls()
     }
 
-    func closeLibrary() {
-        guard library != nil else { return }
-        flushNote()
+    /// Returns false, leaving history on, when the open note couldn't be saved and the person
+    /// didn't choose Discard Changes.
+    @discardableResult
+    func closeLibrary() -> Bool {
+        guard library != nil else { return true }
+        guard flushNote() else { return false }
         leaveCurrentNote()
         sourceAutosaver = nil
         library = nil
@@ -63,6 +68,7 @@ extension AppDelegate {
         columns.showLibrary(nil)
         applyWindowSizing()
         refreshLibraryControls()
+        return true
     }
 
     func applyWindowSizing() {
@@ -93,31 +99,51 @@ extension AppDelegate {
 
     // MARK: Saving
 
-    /// Saves pending edits now. Returns false when saving failed and the person chose not to
-    /// leave the note, so whatever was about to happen (switching, quitting) should stop.
+    /// Saves pending edits now. Returns false when saving failed and the person didn't choose
+    /// Discard Changes: whatever was about to happen (switching, deleting, quitting, turning
+    /// history off) must stop, and the edit stays pending. Copy Text keeps the edit too.
     @discardableResult
     func flushNote() -> Bool {
         guard let saver = sourceAutosaver else { return true }
         while true {
             do { try saver.flush(); return true } catch {
-                let alert = NSAlert()
-                alert.messageText = "This note couldn’t be saved."
-                alert.informativeText = "\(error.localizedDescription)\n\nTry again, copy the text to keep it somewhere else, or discard the unsaved changes."
-                alert.addButton(withTitle: "Try Again")
-                alert.addButton(withTitle: "Copy Text")
-                alert.addButton(withTitle: "Discard Changes")
-                switch alert.runModal() {
-                case .alertFirstButtonReturn: continue
-                case .alertSecondButtonReturn:
-                    _ = try? ClipboardOutput.writePlainText(preview.string, to: .general, expectedChange: NSPasteboard.general.changeCount)
-                    detail.stringValue = "Text copied. Your changes still aren’t saved."
+                switch askAboutFailedSave(error) {
+                case .tryAgain: continue
+                case .copyText:
+                    copyUnsavedText(preview.string)
+                    detail.stringValue = "Text copied. Your changes still aren’t saved, so nothing else was changed."
                     return false
-                default:
+                case .discardChanges:
                     saver.discard()
                     return true
                 }
             }
         }
+    }
+
+    enum FailedSaveChoice { case tryAgain, copyText, discardChanges }
+
+    static func askAboutFailedSave(_ error: Error) -> FailedSaveChoice {
+        let alert = NSAlert()
+        alert.messageText = "This note couldn’t be saved."
+        alert.informativeText = "\(error.localizedDescription)\n\nTry again, copy the text to keep it somewhere else, or discard the unsaved changes."
+        alert.addButton(withTitle: "Try Again")
+        alert.addButton(withTitle: "Copy Text")
+        alert.addButton(withTitle: "Discard Changes")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .tryAgain
+        case .alertSecondButtonReturn: return .copyText
+        default: return .discardChanges
+        }
+    }
+
+    /// Removes notes and sources whose 30 days in Recently Deleted are up. Runs at launch and
+    /// every few hours while the app is open, whether or not history is on, as long as a library
+    /// exists on this Mac.
+    func purgeExpiredHistory() {
+        if let store = libraryStore { _ = try? store.purgeExpired(); library?.reload(); return }
+        guard libraryExists(), let store = try? makeLibraryStore() else { return }
+        _ = try? store.purgeExpired()
     }
 
     func autosaveSucceeded() {
@@ -185,8 +211,7 @@ extension AppDelegate {
     }
 
     func reloadOpenNote() {
-        guard currentNoteID != nil, canSwitchNotes else { return }
-        flushNote()
+        guard currentNoteID != nil, canSwitchNotes, flushNote() else { return }
         loadOpenNote(preferSource: mode == .input)
     }
 
@@ -339,8 +364,7 @@ extension AppDelegate {
     @objc func newFolder() { library?.newFolder() }
 
     @objc func deleteCurrentNote() {
-        guard let library, let id = currentNoteID, canSwitchNotes else { return }
-        flushNote()
+        guard let library, let id = currentNoteID, canSwitchNotes, flushNote() else { return }
         if viewingDeletedNote { library.deleteNow(id) } else { library.delete(id) }
     }
 

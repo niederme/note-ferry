@@ -205,15 +205,98 @@ app.undoSummarize()
 verify(try store.source(for: fourthID)?.text == "Riley: Budget review moved to Friday.", "Undo Summarize didn't bring the source back")
 history.keepSourceText = true
 
+// Put Back saves the open note's pending edit first, so it can't overwrite the source put back.
+let swapID = try store.createNote().id
+try store.saveSource(swapID, text: "Transcript A", context: "")
+let swapStart = try store.note(swapID).revisionID
+try store.applySummary(swapID, SummaryResult(summaryJSON: "{}", markdown: "# Swap\n\nSummary of A", providerID: ProviderID.codex, startedFromRevision: swapStart), keepSourceText: false)
+let sourceA = try store.discardedSources().first { $0.noteID == swapID }!
+try store.saveSource(swapID, text: "Transcript B", context: "")
+app.library!.sidebar.select(.all)
+app.library!.open(swapID)
+app.loadOpenNote(preferSource: true)
+verify(app.preview.string == "Transcript B", "The source view doesn't show B")
+type("Transcript B, edited", into: app.preview)
+verify(app.sourceAutosaver?.hasUnsavedChanges == true, "The edit to B isn't pending")
+app.library!.putBack(sourceA)
+verify(try store.source(for: swapID)?.text == "Transcript A", "Put Back lost the recovered transcript")
+verify(try store.discardedSources().contains { $0.noteID == swapID && $0.text == "Transcript B, edited" }, "The pending edit to B wasn't saved before Put Back")
+verify(app.preview.string == "Transcript A", "The editor doesn't show the source put back")
+spin(1.5)
+verify(try store.source(for: swapID)?.text == "Transcript A", "A late autosave overwrote the source put back")
+
+// A failed save stops commands unless the person chooses Discard Changes. Copy Text keeps the edit.
+var copiedText: String?
+var saveChoice = AppDelegate.FailedSaveChoice.copyText
+app.copyUnsavedText = { copiedText = $0 }
+app.askAboutFailedSave = { _ in saveChoice }
+app.library!.open(fourthID)
+app.loadOpenNote(preferSource: true)
+let tooLarge = String(repeating: "x", count: LibraryStore.maxTextBytes + 1)
+type(tooLarge, into: app.preview)
+history.choice = .dontKeep
+app.applyHistorySetting()
+verify(app.library != nil && history.choice == .keep, "Turning history off went ahead after a failed save")
+verify(copiedText == tooLarge, "Copy Text didn't copy the unsaved text")
+verify(app.sourceAutosaver?.hasUnsavedChanges == true, "Copy Text dropped the pending edit")
+app.deleteCurrentNote()
+verify(try store.note(fourthID).deletedAt == nil, "Delete went ahead after a failed save")
+app.library!.move(fourthID, to: folder.id)
+verify(try store.note(fourthID).folderID == nil, "Move went ahead after a failed save")
+saveChoice = .discardChanges
+app.deleteCurrentNote()
+verify(try store.note(fourthID).deletedAt != nil, "Discard Changes didn't let Delete go ahead")
+verify(app.sourceAutosaver?.hasUnsavedChanges == false, "Discard Changes kept the edit")
+app.askAboutFailedSave = { _ in .discardChanges }
+
+// A formatted note that's later summarized is a summary, and Format Only clears summary details.
+app.library!.sidebar.select(.all)
+app.newNote()
+type("# Kind check\n\nSome notes", into: app.preview)
+let kindID = app.currentNoteID!
+app.operation = .format
+app.raw = app.preview.string
+app.resultMarkdown = app.preview.string
+app.displayRich(try MarkdownFormatter.render(app.preview.string))
+app.recordLibraryFormat()
+app.loadOpenNote(preferSource: true)
+app.operation = .claude
+app.raw = app.preview.string
+app.summaryDate = Date()
+app.prepareLibrarySummary(date: app.summaryDate!)
+app.display(summary)
+app.recordLibrarySummary(summary, usage: nil)
+verify(try store.note(kindID).kind == .summary, "Summarizing a formatted note left it as Format Only")
+app.library!.open(firstID)
+app.library!.open(kindID)
+verify(app.operation == .claude && app.privacy.stringValue == "Summarized with Claude", "A summarized note reopens with Format Only attribution")
+app.undoSummarize()
+verify(try store.note(kindID).kind == .format, "Undo Summarize didn't restore Format Only")
+app.operation = .format
+app.raw = app.preview.string
+app.resultMarkdown = app.preview.string
+try store.applySummary(kindID, SummaryResult(summaryJSON: "{}", markdown: "# S", providerID: ProviderID.claude, model: "m", usageJSON: "{}", startedFromRevision: store.note(kindID).revisionID), keepSourceText: true)
+try store.applyFormat(kindID, keepSourceText: true)
+let reformatted = try store.note(kindID)
+verify(reformatted.kind == .format && reformatted.summaryJSON == nil && reformatted.providerID == nil && reformatted.model == nil && reformatted.usageJSON == nil, "Format Only kept the earlier summary's details")
+
 // Turning history off returns to the single 2.1 window and keeps the library on disk.
 let keptCount = try store.notes(in: .all).count
-verify(keptCount == 5, "Expected five notes before turning history off")
+verify(keptCount == 6, "Expected six notes before turning history off")
 history.choice = .dontKeep
 app.applyHistorySetting()
 verify(app.library == nil && app.columns.splitViewItems.count == 1, "Turning history off left the library showing")
 verify(app.newButton.title == "Clear", "History off doesn't use Clear")
 type("Not kept", into: app.preview)
 verify(try store.notes(in: .all).count == keptCount, "History off saved a note or lost notes")
+
+// Expired notes are removed even with history off, as long as a library exists.
+let expiredID = try store.createNote().id
+try store.saveSource(expiredID, text: "Old", context: "")
+try store.deleteNote(expiredID, now: Date().addingTimeInterval(-31 * 24 * 60 * 60))
+app.libraryExists = { true }
+app.purgeExpiredHistory()
+verify((try? store.note(expiredID)) == nil, "Expired notes weren't removed with history off")
 
 defaults.removePersistentDomain(forName: suite)
 print("Passed \(libraryChecks) library UI checks. In-memory library; no network, model requests or clipboard writes.")
