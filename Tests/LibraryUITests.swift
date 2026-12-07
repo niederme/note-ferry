@@ -717,10 +717,32 @@ verify(app.mode == .result && app.isEditingSummary && editor.string.isEmpty && a
 append("# Written again", to: editor)
 app.library!.open(firstID); app.library!.open(editID)
 verify(editor.string == "# Written again", "Writing into an emptied summary wasn't kept")
+// PR 47 re-review: an emptied Format Only result with Keep source text off is still a note, and its
+// discarded source stays recoverable when you switch away (removeIfEmpty must leave it alone).
+history.keepSourceText = false
+app.newNote()
+type("Formatted then emptied, with no source kept", into: app.preview)
+let emptiedID = app.currentNoteID!
+app.operation = .format
+app.raw = app.preview.string
+app.resultMarkdown = app.preview.string
+app.displayRich(try MarkdownFormatter.render(app.preview.string))
+app.recordLibraryFormat()
+verify(try !store.note(emptiedID).hasSource && store.discardedSources().contains { $0.noteID == emptiedID }, "Format Only with Keep source text off didn't discard the source")
+verify(app.isEditingSummary, "The formatted note isn't in the editor")
+editor.window?.makeFirstResponder(editor)
+editor.selectAll(nil)
+editor.deleteBackward(nil)
+app.library!.open(firstID)
+verify((try? store.note(emptiedID)) != nil, "Leaving an emptied Format Only note deleted it")
+verify(try store.discardedSources().contains { $0.noteID == emptiedID && $0.text == "Formatted then emptied, with no source kept" }, "Leaving an emptied Format Only note deleted its recoverable source")
+app.library!.open(emptiedID)
+verify(app.mode == .result && app.isEditingSummary && editor.string.isEmpty, "The emptied Format Only note didn't reopen in Summary")
+history.keepSourceText = true
 
 // Turning history off returns to the single 2.1 window and keeps the library on disk.
 let keptCount = try store.notes(in: .all).count
-verify(keptCount == 11, "Expected eleven notes before turning history off")
+verify(keptCount == 12, "Expected twelve notes before turning history off")
 history.choice = .dontKeep
 app.applyHistorySetting()
 verify(app.library == nil && app.columns.splitViewItems.count == 1, "Turning history off left the library showing")
