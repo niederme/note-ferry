@@ -50,6 +50,11 @@ extension AppDelegate {
             save: { draft in try store.saveSource(draft.noteID, text: draft.text, context: draft.context) },
             onSaved: { [weak self] in DispatchQueue.main.async { self?.autosaveSucceeded() } },
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
+        bodyAutosaver = Autosaver<BodyDraft>(
+            label: "me.nieder.note-ferry.body-autosave",
+            save: { draft in try store.saveBody(draft.noteID, markdown: draft.markdown) },
+            onSaved: { [weak self] in DispatchQueue.main.async { self?.autosaveSucceeded() } },
+            onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
         interviewAutosaver = Autosaver<InterviewDraft>(
             label: "me.nieder.note-ferry.interview-autosave",
             save: { draft in try store.saveInterview(draft.noteID, json: draft.json) },
@@ -68,7 +73,9 @@ extension AppDelegate {
         guard library != nil else { return true }
         guard flushNote() else { return false }
         leaveCurrentNote()
+        hideSummaryEditor()
         sourceAutosaver = nil
+        bodyAutosaver = nil
         interviewAutosaver = nil
         library = nil
         currentNoteID = nil
@@ -114,13 +121,19 @@ extension AppDelegate {
     func flushNote() -> Bool {
         // Interview answers save on their own; a failure there shows in the note and keeps them pending.
         try? interviewAutosaver?.flush()
-        guard let saver = sourceAutosaver else { return true }
+        if let saver = sourceAutosaver, !flush(saver, text: { self.preview.string }) { return false }
+        if let saver = bodyAutosaver, !flush(saver, text: { self.summaryEditor.textView.string }) { return false }
+        return true
+    }
+
+    /// Saves one autosaver's pending edit, asking what to do when that fails.
+    private func flush<Value>(_ saver: Autosaver<Value>, text: () -> String) -> Bool {
         while true {
             do { try saver.flush(); return true } catch {
                 switch askAboutFailedSave(error) {
                 case .tryAgain: continue
                 case .copyText:
-                    copyUnsavedText(preview.string)
+                    copyUnsavedText(text())
                     detail.stringValue = "Text copied. Your changes still aren’t saved, so nothing else was changed."
                     return false
                 case .discardChanges:
@@ -330,7 +343,12 @@ extension AppDelegate {
     }
 
     @objc func undoSummarize() {
-        guard canUndoSummary, let undo = summaryUndo, let store = libraryStore else { return }
+        guard flushNote(), canUndoSummary, let undo = summaryUndo, let store = libraryStore else { return }
+        // Edits made to the new summary go away with it, so ask first (S13 keeps the earlier edits).
+        if let note = try? store.note(undo.previous.id), note.isEditedSinceGenerated,
+           !confirmHistoryCommand("Undo Summarize?", "The summary goes back to how it was before, and your changes to the new summary are lost.", "Undo Summarize") {
+            return
+        }
         do {
             try store.undoSummary(undo)
             summaryUndo = nil
@@ -392,6 +410,7 @@ extension AppDelegate {
             case .deleteAllHistory:
                 _ = try store.deleteAllHistory()
                 sourceAutosaver?.discard()
+                bodyAutosaver?.discard()
                 summaryUndo = nil
                 message = "All note history on this Mac was deleted."
             }

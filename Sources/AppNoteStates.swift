@@ -343,11 +343,12 @@ extension AppDelegate {
 
     var canRevertToGenerated: Bool {
         guard library != nil, canSwitchNotes, !viewingDeletedNote, !showingQuestions, let note = openedNote else { return false }
-        return note.isEditedSinceGenerated
+        // An edit still waiting to autosave counts too.
+        return note.isEditedSinceGenerated || (isEditingSummary && note.generatedMarkdown != nil && resultMarkdown != note.generatedMarkdown)
     }
 
     @objc func revertToGeneratedSummary() {
-        guard canRevertToGenerated, let id = currentNoteID, let store = libraryStore, flushNote() else { return }
+        guard let id = currentNoteID, let store = libraryStore, flushNote(), canRevertToGenerated else { return }
         guard confirmHistoryCommand("Revert to the generated summary?", "Your changes to this summary are replaced by the summary as it was generated.", "Revert") else { return }
         do {
             try store.revertToGenerated(id)
@@ -393,6 +394,7 @@ extension AppDelegate {
         noteViewPicker.selectedSegment = states.firstIndex(of: current) ?? -1
         noteViewPicker.isEnabled = canSwitchNotes
         detailsButton.isHidden = note == nil
+        syncSummaryEditor()
         newButton.title = library == nil ? "Clear" : "New Note"
         newButton.toolTip = library == nil ? "Clear this window so you can paste new text." : "Start a new note (⌘N)."
     }

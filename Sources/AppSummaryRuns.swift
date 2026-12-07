@@ -107,9 +107,10 @@ extension AppDelegate {
         guard let store = libraryStore else { return nil }
         // An edit still waiting to autosave counts as a change: save it first, so the check below
         // sees it. If it can't be saved, hold the result rather than apply it over the edit.
-        if currentNoteID == target.noteID, let saver = sourceAutosaver, saver.hasUnsavedChanges {
-            try? saver.flush()
-            if saver.hasUnsavedChanges {
+        if currentNoteID == target.noteID {
+            if let saver = sourceAutosaver, saver.hasUnsavedChanges { try? saver.flush() }
+            if let saver = bodyAutosaver, saver.hasUnsavedChanges { try? saver.flush() }
+            if sourceAutosaver?.hasUnsavedChanges == true || bodyAutosaver?.hasUnsavedChanges == true {
                 heldSummaries[target.noteID] = HeldSummary(result: result, madeFromSourceRevision: target.sourceRevision)
                 return nil
             }
