@@ -405,6 +405,7 @@ final class LibraryStore {
                     active.setValue(now, forKey: "discardedAt")
                     discarded = active.value(forKey: "sourceID") as? UUID
                     note.setValue(false, forKey: "hasSource")
+                    self.removeInterviewExcerpts(note)
                 }
                 self.bumpRevision(note, now: now)
                 try self.save()
@@ -431,6 +432,7 @@ final class LibraryStore {
             if !keepSourceText {
                 active.setValue(now, forKey: "discardedAt")
                 note.setValue(false, forKey: "hasSource")
+                self.removeInterviewExcerpts(note)
             }
             self.bumpRevision(note, now: now)
             return note
@@ -750,6 +752,14 @@ final class LibraryStore {
     private func save() throws {
         guard context.hasChanges else { return }
         try context.save()
+    }
+
+    /// The interview's questions can quote the source. When the source is discarded, the quotes
+    /// go with it, in the same save, whether the interview is unfinished or a finished record.
+    private func removeInterviewExcerpts(_ note: NSManagedObject) {
+        guard let progress = InterviewProgress.decode(note.value(forKey: "interviewJSON") as? String) else { return }
+        let stripped = progress.withoutExcerpts()
+        if stripped != progress { note.setValue(stripped.json(), forKey: "interviewJSON") }
     }
 
     private func check(_ note: NSManagedObject, _ expected: UUID?) throws {

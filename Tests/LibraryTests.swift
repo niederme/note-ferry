@@ -320,6 +320,29 @@ extension CoreTests {
         fresh = try store.setMeetingDateIfAbsent(fresh.id, date: recorded, source: "summary-start", timeZone: utc)
         fresh = try store.setMeetingDateIfAbsent(fresh.id, date: recorded.addingTimeInterval(86_400), source: "summary-start", timeZone: utc)
         check(fresh.meetingDate == recorded && fresh.meetingDateSource == "summary-start", "Summarize again changed the first summary's date")
+
+        // Discarding the source removes source quotes from the note's interview, even a finished one, in the same save.
+        let quoted = Clarification(id: "q", question: ClarificationQuestion(question: "Who is Alex?", excerpt: "Alex: We still need", options: []), answer: "Alex Kim")
+        var record = InterviewProgress(provider: "codex")
+        record.history = [quoted]; record.finished = true
+        var reSummarized = try store.createNote()
+        reSummarized = try store.saveSource(reSummarized.id, text: "Alex: We still need the proposal.", context: "")
+        try store.applySummary(reSummarized.id, SummaryResult(summaryJSON: "{}", markdown: "# One\n", providerID: ProviderID.codex), keepSourceText: true)
+        try store.saveInterview(reSummarized.id, json: record.json())
+        check(InterviewProgress.decode(try store.note(reSummarized.id).interviewJSON)?.history.first?.question.excerpt == "Alex: We still need", "Keeping the source dropped its quotes")
+        let reUndo = try store.applySummary(reSummarized.id, SummaryResult(summaryJSON: "{}", markdown: "# Two\n", providerID: ProviderID.codex), keepSourceText: false)
+        let scrubbed = InterviewProgress.decode(try store.note(reSummarized.id).interviewJSON)
+        check(try activeSources(reSummarized.id).isEmpty, "The source wasn't discarded")
+        check(scrubbed?.history.first?.question.excerpt == "" && scrubbed?.history.first?.answer == "Alex Kim" && scrubbed?.finished == true,
+              "A finished interview kept a source quote after the source was discarded")
+        try store.undoSummary(reUndo)
+        check(InterviewProgress.decode(try store.note(reSummarized.id).interviewJSON)?.history.first?.question.excerpt == "Alex: We still need",
+              "Undo Summarize didn't bring the quote back with the source")
+        var formatted = try store.createNote()
+        formatted = try store.saveSource(formatted.id, text: "Alex: We still need the proposal.", context: "")
+        try store.saveInterview(formatted.id, json: record.json())
+        try store.applyFormat(formatted.id, keepSourceText: false)
+        check(InterviewProgress.decode(try store.note(formatted.id).interviewJSON)?.history.first?.question.excerpt == "", "Format Only kept a source quote after discarding the source")
     }
 
     static func testAutosave() throws {

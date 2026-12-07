@@ -90,8 +90,6 @@ extension AppDelegate {
               var progress = InterviewProgress.decode(note.interviewJSON), progress.isUnfinished else { return }
         progress.finished = true
         progress.awaitingResponse = false
-        // Excerpts quote the source. With Keep source text off, the source goes, so its quotes do too.
-        if !history.keepSourceText { progress = progress.withoutExcerpts() }
         _ = try? store.saveInterview(id, json: progress.json())
     }
 
