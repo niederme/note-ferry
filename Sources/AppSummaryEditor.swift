@@ -39,9 +39,9 @@ extension AppDelegate {
     /// note, so refreshing the window never disturbs typing.
     func syncSummaryEditor() {
         let editable = library != nil && mode == .result && !showingQuestions && !viewingDeletedNote && resultMarkdown != nil
-        guard editable, let id = currentNoteID else { hideSummaryEditor(); return }
+        guard editable, let id = currentNoteID, savedResultNoteID == id else { hideSummaryEditor(); return }
         if editingSummaryNoteID == id { return }
-        guard let note = openedNote, !note.bodyMarkdown.isEmpty else { hideSummaryEditor(); return }
+        guard let note = openedNote, note.hasResult else { hideSummaryEditor(); return }
         editingSummaryNoteID = id
         resultMarkdown = note.bodyMarkdown
         rich = nil  // Rendered from the Markdown when copied.
@@ -55,6 +55,13 @@ extension AppDelegate {
 
     /// Back to the preview. A pending edit keeps saving on its own; every command that leaves the
     /// note saves it first.
+    /// A result that isn't the saved summary is about to show (or none): the editor stays away
+    /// until the result is saved and `savedResultNoteID` names its note again.
+    func leaveSavedResult() {
+        savedResultNoteID = nil
+        hideSummaryEditor()
+    }
+
     func hideSummaryEditor() {
         let wasShowing = !summaryEditor.scrollView.isHidden
         editingSummaryNoteID = nil

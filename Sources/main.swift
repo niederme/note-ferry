@@ -161,6 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     lazy var summaryEditor = LiveMarkdownEditor.make(frame: NSRect(x: 0, y: 0, width: 680, height: 400), scrollView: EditorScrollView())
     /// The note whose summary is in the live editor, or nil when the preview is showing.
     var editingSummaryNoteID: UUID?
+    /// The note whose saved summary the result on screen is. Only then may the editor load it, so a
+    /// result that's showing but not yet saved is never swapped for the note's older body.
+    var savedResultNoteID: UUID?
     var autosaveFailing = false
     var summaryUndo: SummaryUndo?
     var summaryTarget: SummaryTarget?
@@ -640,7 +643,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         contextHint.textColor = count > SummaryContext.maximumCharacters ? .systemRed : .secondaryLabelColor
     }
     func showInputControls() {
-        hideSummaryEditor()
+        leaveSavedResult()
         mode = .input
         showingQuestions = false
         clearRecovery()
@@ -954,7 +957,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func showProcessing(_ action: Operation, text: String, since: Date = Date()) {
-        hideSummaryEditor()
+        leaveSavedResult()
         clearRecovery()
         providerInfoPopover.close(); providerInfoButton.isHidden = true
         window.makeFirstResponder(preview)
@@ -1100,7 +1103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
     func displayRich(_ rendered: NSAttributedString) {
         // The live editor loads again from the saved note once the result is recorded.
-        hideSummaryEditor()
+        leaveSavedResult()
         showingQuestions = false
         progress.isHidden = true
         providerInfoPopover.close(); providerInfoButton.isHidden = true

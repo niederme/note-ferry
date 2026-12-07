@@ -674,6 +674,49 @@ app.library!.recover(editID)
 app.library!.sidebar.select(.all)
 app.library!.open(editID)
 verify(app.isEditingSummary, "A recovered note's summary isn't editable")
+// PR 47 review: a new result replaces an existing, different body, and is copied and saved as made.
+try store.saveBody(editID, markdown: "# Old body\n\nOLD TEXT THAT MUST GO")
+app.library!.open(firstID); app.library!.open(editID)
+verify(app.isEditingSummary && editor.string.contains("OLD TEXT"), "The old body isn't in the editor")
+let rerun = Summary(title: "Fresh rerun", subtitle: "Made again", takeaways: summary.takeaways, actions: summary.actions, sections: summary.sections,
+                    openQuestions: summary.openQuestions, uncertainties: summary.uncertainties)
+app.loadOpenNote(state: .source)
+app.operation = .codex
+app.raw = app.preview.string
+app.summaryDate = Date()
+app.prepareLibrarySummary(date: app.summaryDate!)
+app.mode = .processing
+app.display(rerun)
+verify(app.resultMarkdown?.contains("Fresh rerun") == true && !(app.resultMarkdown ?? "").contains("OLD TEXT"), "Showing a new result put the old body back")
+verify(app.rich?.string.contains("Fresh rerun") == true && !app.isEditingSummary, "Showing a new result dropped it before it could be copied")
+app.recordLibrarySummary(rerun, usage: nil)
+verify(try store.note(editID).bodyMarkdown.contains("Fresh rerun") && !store.note(editID).bodyMarkdown.contains("OLD TEXT"), "The rerun saved the old body")
+verify(try store.note(editID).generatedMarkdown?.contains("Fresh rerun") == true, "The rerun's generated baseline is the old body")
+verify(app.isEditingSummary && editor.string.contains("Fresh rerun") && !editor.string.contains("OLD TEXT"), "The editor shows the old body after the rerun")
+// The same for Format Only.
+try store.saveBody(editID, markdown: "# Old body\n\nOLD TEXT THAT MUST GO")
+app.loadOpenNote(state: .source)
+type("# Formatted anew\n\n- NEW ITEM", into: app.preview)
+app.operation = .format
+app.raw = app.preview.string
+app.resultMarkdown = app.preview.string
+app.displayRich(try MarkdownFormatter.render(app.preview.string))
+verify(app.resultMarkdown?.contains("NEW ITEM") == true && app.rich?.string.contains("NEW ITEM") == true, "Showing a formatted result put the old body back")
+app.recordLibraryFormat()
+verify(try store.note(editID).bodyMarkdown.contains("NEW ITEM"), "Format Only didn't save its text")
+verify(app.isEditingSummary && editor.string.contains("NEW ITEM") && !editor.string.contains("OLD TEXT"), "The editor shows the old body after Format Only")
+// Clearing the whole summary keeps the Summary state, empty, rather than sending the note back to Source.
+editor.window?.makeFirstResponder(editor)
+editor.selectAll(nil)
+editor.deleteBackward(nil)
+verify(editor.string.isEmpty && app.resultMarkdown == "", "Deleting all of the summary didn't empty it")
+app.library!.open(firstID)
+verify(try store.note(editID).bodyMarkdown.isEmpty, "The empty summary wasn't saved")
+app.library!.open(editID)
+verify(app.mode == .result && app.isEditingSummary && editor.string.isEmpty && app.noteStates.contains(.summary), "An emptied summary reopened as Source")
+append("# Written again", to: editor)
+app.library!.open(firstID); app.library!.open(editID)
+verify(editor.string == "# Written again", "Writing into an emptied summary wasn't kept")
 
 // Turning history off returns to the single 2.1 window and keeps the library on disk.
 let keptCount = try store.notes(in: .all).count

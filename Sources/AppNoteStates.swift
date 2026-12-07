@@ -125,7 +125,7 @@ extension AppDelegate {
         snapshot = nil; lastWrite = nil; rich = nil; resultMarkdown = nil
         clarificationRetry = nil
         let interview = InterviewProgress.decode(note.interviewJSON).flatMap { $0.hasContent ? $0 : nil }
-        let hasBody = !note.bodyMarkdown.isEmpty
+        let hasBody = note.hasResult
         // The note being summarized shows its progress, with Cancel, until another state is chosen.
         if requested == nil, let run, run.noteID == id, isRunningSummary {
             showRunningState(note, source: source)
@@ -373,9 +373,9 @@ extension AppDelegate {
         var states: [NoteState] = []
         if let note {
             let editingSource = mode == .input && !showingQuestions
-            if note.hasSource || note.bodyMarkdown.isEmpty || editingSource { states.append(.source) }
+            if note.hasSource || !note.hasResult || editingSource { states.append(.source) }
             if InterviewProgress.decode(note.interviewJSON)?.hasContent == true { states.append(.questions) }
-            if !note.bodyMarkdown.isEmpty { states.append(.summary) }
+            if note.hasResult { states.append(.summary) }
         }
         noteStates = states
         noteViewPicker.segmentCount = states.count

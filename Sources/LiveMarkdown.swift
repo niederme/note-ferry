@@ -275,7 +275,7 @@ final class MarkdownStyler {
         lastStop = nil
         let str = ts.mutableString
         let len = str.length
-        guard len > 0 else { return 0 }
+        guard len > 0 else { lastStyledRange = NSRange(location: 0, length: 0); return 0 }
         let a = min(range.location, len - 1)
         let b = min(max(NSMaxRange(range), a), len)
         // Two point lookups: paragraphRange(for:) over a long range scans all of it.
@@ -711,7 +711,7 @@ final class MDLayoutManager: NSLayoutManager {
             while g < limit - 1, propertyForGlyph(at: g) == .null { g += 1 }
             let frag = lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
             let ci = characterIndexForGlyph(at: g)
-            guard let font = ts.attribute(.font, at: min(ci, ts.length - 1), effectiveRange: nil) as? NSFont else { return }
+            guard ts.length > 0, let font = ts.attribute(.font, at: min(ci, ts.length - 1), effectiveRange: nil) as? NSFont else { return }
             let baseline = origin.y + frag.minY + location(forGlyphAt: g).y
             let x = origin.x + frag.minX + pad + m.x
             switch m.kind {
@@ -788,7 +788,9 @@ final class LiveMarkdownController: NSObject, NSTextStorageDelegate, NSLayoutMan
         isStyling = true; defer { isStyling = false }
         let t0 = Self.nowMS()
         let n = styler.restyle(ts, edited, budget: budget)
-        ts.invalidateAttributes(in: styler.lastStyledRange)
+        // Deleting everything leaves nothing to invalidate (and an out-of-range one would throw).
+        let styled = styler.lastStyledRange
+        if styled.length > 0, NSMaxRange(styled) <= ts.length { ts.invalidateAttributes(in: styled) }
         continueLater(from: styler.lastStop, to: NSMaxRange(edited))
         record(Self.nowMS() - t0, n)
     }
@@ -1165,7 +1167,10 @@ final class MarkdownTextView: NSTextView {
     override func accessibilityLine(for index: Int) -> Int { sourceLine(for: axSource(index)) }
     override func accessibilityRange(forLine line: Int) -> NSRange { axRendered(sourceLineRange(line)) }
     override func accessibilityString(for range: NSRange) -> String? { renderedText(source: axSource(range)) }
-    override func accessibilityRange(for index: Int) -> NSRange { axRendered((textStorage!.string as NSString).rangeOfComposedCharacterSequence(at: min(axSource(index), max(0, textStorage!.length - 1)))) }
+    override func accessibilityRange(for index: Int) -> NSRange {
+        guard let ts = textStorage, ts.length > 0 else { return NSRange(location: 0, length: 0) }
+        return axRendered((ts.string as NSString).rangeOfComposedCharacterSequence(at: min(axSource(index), ts.length - 1)))
+    }
     override func accessibilityStyleRange(for index: Int) -> NSRange { accessibilityRange(for: index) }
     override func accessibilityRange(for point: NSPoint) -> NSRange {
         guard let lm = layoutManager, let tc = textContainer, let w = window else { return NSRange() }
@@ -1310,7 +1315,7 @@ final class MarkdownTextView: NSTextView {
         let sel = selectedRange()
         guard sel.length == 0, !hasMarkedText() else { return super.insertNewline(sender) }
         let p = paragraph(at: sel.location)
-        if let state = textStorage!.attribute(.mdState, at: max(0, min(p.ps, textStorage!.length - 1)), effectiveRange: nil) as? Int,
+        if textStorage!.length > 0, let state = textStorage!.attribute(.mdState, at: max(0, min(p.ps, textStorage!.length - 1)), effectiveRange: nil) as? Int,
            p.ps > 0, (textStorage!.attribute(.mdState, at: p.ps - 1, effectiveRange: nil) as? Int ?? 0) != 0, state != 0 {
             return super.insertNewline(sender)  // inside a code fence
         }

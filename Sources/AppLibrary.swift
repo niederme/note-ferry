@@ -258,6 +258,7 @@ extension AppDelegate {
         let rendered = (try? MarkdownFormatter.render(note.bodyMarkdown)) ?? NSAttributedString(string: note.bodyMarkdown, attributes: inputAttributes)
         displayRich(rendered)
         resultMarkdown = note.bodyMarkdown
+        savedResultNoteID = note.id  // This is the saved summary, so it can be edited.
         if viewingDeletedNote {
             preview.allowsTranscriptPaste = false
             detail.stringValue = "This note is in Recently Deleted. Recover it to edit or summarize it."
@@ -307,6 +308,8 @@ extension AppDelegate {
                                        usageJSON: usageJSON, startedFromRevision: target.revision)
             if let undo = try applyOrHold(target, result) {
                 summaryUndo = undo
+                // The result on screen is now this note's saved summary, so the editor may take over.
+                if markdown == nil, currentNoteID == target.noteID, mode == .result { savedResultNoteID = target.noteID }
                 markInterviewFinished(target.noteID)
                 if !history.keepSourceText { detail.stringValue += " The source moved to Recently Deleted." }
                 outcome = .saved
@@ -330,6 +333,7 @@ extension AppDelegate {
             guard let id = try saveSourceNow(), let store = libraryStore else { return }
             try store.applyFormat(id, keepSourceText: history.keepSourceText)
             summaryUndo = nil
+            if mode == .result { savedResultNoteID = id }
         } catch { detail.stringValue = "Copied, but not saved to your library: \(error.localizedDescription)" }
         library?.reload()
         refreshLibraryControls()

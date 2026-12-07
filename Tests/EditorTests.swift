@@ -641,6 +641,42 @@ do {
     check("Source back after AX checks", ts.string == sample)
 }
 
+// An empty editor: deleting every character, then editing and asking VoiceOver about it, must not throw
+// (PR 47 review: Select All, Delete crashed with NSRangeException, and so did an empty AX range lookup).
+do {
+    window.makeFirstResponder(tv)
+    grouped { tv.selectAll(nil); tv.deleteBackward(nil) }
+    display()
+    check("Select All, Delete empties the editor", ts.length == 0 && tv.string.isEmpty)
+    _ = tv.accessibilityValue(); _ = tv.accessibilityNumberOfCharacters(); _ = tv.accessibilitySelectedText()
+    _ = tv.accessibilitySelectedTextRange(); _ = tv.accessibilityVisibleCharacterRange(); _ = tv.accessibilityInsertionPointLineNumber()
+    _ = tv.accessibilityLine(for: 0); _ = tv.accessibilityRange(forLine: 0); _ = tv.accessibilityString(for: NSRange(location: 0, length: 0))
+    let emptyRange = tv.accessibilityRange(for: 0)
+    _ = tv.accessibilityStyleRange(for: 0); _ = tv.accessibilityRange(for: NSPoint(x: 10, y: 10))
+    _ = tv.accessibilityFrame(for: NSRange(location: 0, length: 0)); _ = tv.accessibilityAttributedString(for: NSRange(location: 0, length: 0))
+    _ = tv.accessibilityAttributeValue(.value); _ = tv.accessibilityAttributeValue(.stringForRange, forParameter: NSValue(range: NSRange(location: 0, length: 0)))
+    _ = tv.accessibilityAttributeValue(.lineForIndex, forParameter: NSNumber(value: 0)); _ = tv.accessibilityAttributeValue(.rangeForIndex, forParameter: NSNumber(value: 0))
+    tv.setAccessibilitySelectedTextRange(NSRange(location: 0, length: 0))
+    check("VoiceOver can read an empty editor", tv.accessibilityValue() == "" && emptyRange == NSRange(location: 0, length: 0) && tv.headingRanges().isEmpty)
+    grouped { tv.insertNewline(nil) }
+    grouped { tv.insertTab(nil) }
+    grouped { tv.insertBacktab(nil) }
+    grouped { tv.selectAll(nil); tv.toggleBold(nil) }
+    grouped { tv.selectAll(nil); tv.insertLink(nil) }
+    grouped { tv.selectAll(nil); tv.deleteBackward(nil) }
+    grouped { tv.insertText("- ", replacementRange: tv.selectedRange()) }
+    grouped { tv.insertNewline(nil) }
+    display()
+    check("Return, Tab and the Markdown commands work in an emptied editor", ts.length == 0 || ts.string == "\n" || ts.string == "", ts.string.debugDescription)
+    grouped { tv.selectAll(nil); tv.deleteBackward(nil) }
+    grouped { tv.insertText("# Back", replacementRange: tv.selectedRange()) }
+    display()
+    check("Typing into an emptied editor styles again", kind(0) == "h1" && tv.accessibilityValue() == "Back", (tv.accessibilityValue() ?? "nil").debugDescription)
+    ed.load(sample)
+    display()
+    check("Source back after the empty-editor checks", ts.string == sample)
+}
+
 // Screenshot with the caret in the first paragraph (its syntax revealed).
 do {
     clip.scroll(to: .zero); ed.scrollView.reflectScrolledClipView(clip)
