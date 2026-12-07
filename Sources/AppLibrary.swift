@@ -20,7 +20,8 @@ extension AppDelegate {
     // MARK: Turning history on and off
 
     func applyHistorySetting() {
-        if history.isOn { openLibrary() } else { closeLibrary() }
+        if history.isOn { openLibrary() }
+        else if !closeLibrary() { history.choice = .keep }  // The open note couldn't be saved; history stays on.
         providerSettingsWindow.refreshHistory()
     }
 
@@ -40,6 +41,7 @@ extension AppDelegate {
         controller.onOpen = { [weak self] id in self?.openNote(id) }
         controller.onOpenNoteChanged = { [weak self] in self?.reloadOpenNote() }
         controller.onError = { [weak self] error in self?.showError(error) }
+        controller.saveOpenNote = { [weak self] in self?.flushNote() ?? true }
         library = controller
         sourceAutosaver = Autosaver<SourceDraft>(
             save: { draft in try store.saveSource(draft.noteID, text: draft.text, context: draft.context) },
@@ -52,9 +54,12 @@ extension AppDelegate {
         refreshLibraryControls()
     }
 
-    func closeLibrary() {
-        guard library != nil else { return }
-        flushNote()
+    /// Returns false, leaving history on, when the open note couldn't be saved and the person
+    /// didn't choose Discard Changes.
+    @discardableResult
+    func closeLibrary() -> Bool {
+        guard library != nil else { return true }
+        guard flushNote() else { return false }
         leaveCurrentNote()
         sourceAutosaver = nil
         library = nil
@@ -63,6 +68,7 @@ extension AppDelegate {
         columns.showLibrary(nil)
         applyWindowSizing()
         refreshLibraryControls()
+        return true
     }
 
     func applyWindowSizing() {
@@ -93,31 +99,51 @@ extension AppDelegate {
 
     // MARK: Saving
 
-    /// Saves pending edits now. Returns false when saving failed and the person chose not to
-    /// leave the note, so whatever was about to happen (switching, quitting) should stop.
+    /// Saves pending edits now. Returns false when saving failed and the person didn't choose
+    /// Discard Changes: whatever was about to happen (switching, deleting, quitting, turning
+    /// history off) must stop, and the edit stays pending. Copy Text keeps the edit too.
     @discardableResult
     func flushNote() -> Bool {
         guard let saver = sourceAutosaver else { return true }
         while true {
             do { try saver.flush(); return true } catch {
-                let alert = NSAlert()
-                alert.messageText = "This note couldn’t be saved."
-                alert.informativeText = "\(error.localizedDescription)\n\nTry again, copy the text to keep it somewhere else, or discard the unsaved changes."
-                alert.addButton(withTitle: "Try Again")
-                alert.addButton(withTitle: "Copy Text")
-                alert.addButton(withTitle: "Discard Changes")
-                switch alert.runModal() {
-                case .alertFirstButtonReturn: continue
-                case .alertSecondButtonReturn:
-                    _ = try? ClipboardOutput.writePlainText(preview.string, to: .general, expectedChange: NSPasteboard.general.changeCount)
-                    detail.stringValue = "Text copied. Your changes still aren’t saved."
+                switch askAboutFailedSave(error) {
+                case .tryAgain: continue
+                case .copyText:
+                    copyUnsavedText(preview.string)
+                    detail.stringValue = "Text copied. Your changes still aren’t saved, so nothing else was changed."
                     return false
-                default:
+                case .discardChanges:
                     saver.discard()
                     return true
                 }
             }
         }
+    }
+
+    enum FailedSaveChoice { case tryAgain, copyText, discardChanges }
+
+    static func askAboutFailedSave(_ error: Error) -> FailedSaveChoice {
+        let alert = NSAlert()
+        alert.messageText = "This note couldn’t be saved."
+        alert.informativeText = "\(error.localizedDescription)\n\nTry again, copy the text to keep it somewhere else, or discard the unsaved changes."
+        alert.addButton(withTitle: "Try Again")
+        alert.addButton(withTitle: "Copy Text")
+        alert.addButton(withTitle: "Discard Changes")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .tryAgain
+        case .alertSecondButtonReturn: return .copyText
+        default: return .discardChanges
+        }
+    }
+
+    /// Removes notes and sources whose 30 days in Recently Deleted are up. Runs at launch and
+    /// every few hours while the app is open, whether or not history is on, as long as a library
+    /// exists on this Mac.
+    func purgeExpiredHistory() {
+        if let store = libraryStore { _ = try? store.purgeExpired(); library?.reload(); return }
+        guard libraryExists(), let store = try? makeLibraryStore() else { return }
+        _ = try? store.purgeExpired()
     }
 
     func autosaveSucceeded() {
@@ -185,8 +211,7 @@ extension AppDelegate {
     }
 
     func reloadOpenNote() {
-        guard currentNoteID != nil, canSwitchNotes else { return }
-        flushNote()
+        guard currentNoteID != nil, canSwitchNotes, flushNote() else { return }
         loadOpenNote(preferSource: mode == .input)
     }
 
@@ -339,8 +364,7 @@ extension AppDelegate {
     @objc func newFolder() { library?.newFolder() }
 
     @objc func deleteCurrentNote() {
-        guard let library, let id = currentNoteID, canSwitchNotes else { return }
-        flushNote()
+        guard let library, let id = currentNoteID, canSwitchNotes, flushNote() else { return }
         if viewingDeletedNote { library.deleteNow(id) } else { library.delete(id) }
     }
 
@@ -366,24 +390,22 @@ extension AppDelegate {
     func runHistoryCommand(_ command: ProviderSettingsWindow.HistoryCommand) -> String? {
         let store: LibraryStore
         do { store = try libraryStore ?? makeLibraryStore() } catch { return error.localizedDescription }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
+        let confirmed: Bool
         switch command {
         case .emptyRecentlyDeleted:
-            alert.messageText = "Empty Recently Deleted?"
-            alert.informativeText = "Notes and sources in Recently Deleted are removed from this Mac right away. This can’t be undone."
-            alert.addButton(withTitle: "Empty")
+            confirmed = confirmHistoryCommand("Empty Recently Deleted?", "Notes and sources in Recently Deleted are removed from this Mac right away. This can’t be undone.", "Empty")
         case .deleteDiscardedSources:
-            alert.messageText = "Delete discarded sources now?"
-            alert.informativeText = "Sources waiting in Recently Deleted are removed from this Mac right away. Their notes are kept. This can’t be undone."
-            alert.addButton(withTitle: "Delete Sources")
+            confirmed = confirmHistoryCommand("Delete discarded sources now?", "Sources waiting in Recently Deleted are removed from this Mac right away. Their notes are kept. This can’t be undone.", "Delete Sources")
         case .deleteAllHistory:
-            alert.messageText = "Delete all note history?"
-            alert.informativeText = "Every note, folder and source on this Mac is removed, including Recently Deleted. This can’t be undone."
-            alert.addButton(withTitle: "Delete All History")
+            confirmed = confirmHistoryCommand("Delete all note history?", "Every note, folder and source on this Mac is removed, including Recently Deleted. This can’t be undone.", "Delete All History")
         }
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        guard confirmed else { return nil }
+        // The cleanups save the open note first, like the sidebar's commands, so the editor never
+        // falls back to older stored text. Delete All History removes the note anyway, so it skips
+        // the save and drops the pending edit only once the deletion has worked.
+        if command != .deleteAllHistory, !flushNote() {
+            return "Nothing was deleted, because the open note couldn’t be saved."
+        }
         let message: String
         do {
             switch command {
@@ -394,20 +416,32 @@ extension AppDelegate {
                 let count = try store.deleteDiscardedSourcesNow()
                 message = count == 1 ? "Deleted 1 discarded source." : "Deleted \(count) discarded sources."
             case .deleteAllHistory:
-                sourceAutosaver?.discard()
                 _ = try store.deleteAllHistory()
+                sourceAutosaver?.discard()
+                summaryUndo = nil
                 message = "All note history on this Mac was deleted."
             }
         } catch { return error.localizedDescription }
         if library != nil {
-            if let id = currentNoteID, (try? store.note(id)) == nil || command == .deleteAllHistory {
+            // Only a note that no longer exists changes the editor. A note that's still there was
+            // just saved, so its text in the editor is already the newest.
+            if let id = currentNoteID, (try? store.note(id)) == nil {
                 currentNoteID = nil
                 if canSwitchNotes { clearNoteEditor() }
-            } else if currentNoteID != nil, canSwitchNotes {
-                loadOpenNote(preferSource: mode == .input)
             }
             library?.reload()
+            refreshLibraryControls()
         }
         return message
+    }
+
+    static func confirmHistoryCommand(_ title: String, _ message: String, _ action: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: action)
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }

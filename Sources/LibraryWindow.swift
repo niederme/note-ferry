@@ -25,6 +25,9 @@ final class LibraryController: NSObject {
     /// Something changed that the open note should reload for: it was moved, deleted or recovered.
     var onOpenNoteChanged: () -> Void = {}
     var onError: (Error) -> Void = { _ in }
+    /// Saves the open note's pending edits before a command changes the library. False when the
+    /// save failed and the person didn't choose Discard Changes, so the command must not run.
+    var saveOpenNote: () -> Bool = { true }
 
     init(store: LibraryStore) {
         self.store = store
@@ -69,36 +72,41 @@ final class LibraryController: NSObject {
         onOpen(id)
     }
 
-    func perform(_ body: () throws -> Void) {
-        do { try body() } catch { onError(error) }
-        reload()
+    /// Saves the open note, then runs a library change. Returns false when nothing was changed:
+    /// the open note couldn't be saved, or the change itself failed.
+    @discardableResult
+    func perform(_ body: () throws -> Void) -> Bool {
+        guard saveOpenNote() else { return false }
+        defer { reload() }
+        do { try body(); return true } catch { onError(error); return false }
     }
 
     // MARK: Commands
 
     func delete(_ id: UUID) {
-        perform { try store.deleteNote(id) }
+        guard perform({ try store.deleteNote(id) }) else { return }
         if id == openNoteID { onOpen(nil) }
     }
 
     func recover(_ id: UUID) {
-        perform { _ = try store.recoverNote(id) }
+        guard perform({ _ = try store.recoverNote(id) }) else { return }
         if id == openNoteID { onOpenNoteChanged() }
     }
 
     func deleteNow(_ id: UUID) {
         guard confirm("Delete this note now?", "It will be removed from this Mac right away. This can’t be undone.", action: "Delete Now") else { return }
-        perform { try store.deleteNoteNow(id) }
+        guard perform({ try store.deleteNoteNow(id) }) else { return }
         if id == openNoteID { onOpen(nil) }
     }
 
     func move(_ id: UUID, to folderID: UUID?) {
-        perform { _ = try store.moveNote(id, to: folderID) }
+        guard perform({ _ = try store.moveNote(id, to: folderID) }) else { return }
         if id == openNoteID { onOpenNoteChanged() }
     }
 
     func putBack(_ source: LibrarySource) {
-        perform { _ = try store.recoverSource(source.sourceID) }
+        // The open note's pending edit is saved first, so it can't overwrite the source put back.
+        guard perform({ _ = try store.recoverSource(source.sourceID) }) else { return }
         if source.noteID == openNoteID { onOpenNoteChanged() }
     }
 
@@ -110,7 +118,7 @@ final class LibraryController: NSObject {
     func emptyRecentlyDeleted() {
         guard confirm("Empty Recently Deleted?", "Notes and sources in Recently Deleted are removed from this Mac right away. This can’t be undone.", action: "Empty") else { return }
         let openWasDeleted = openNoteID.flatMap { try? store.note($0) }?.deletedAt != nil
-        perform { _ = try store.emptyRecentlyDeleted() }
+        guard perform({ _ = try store.emptyRecentlyDeleted() }) else { return }
         if openWasDeleted { onOpen(nil) }
     }
 
@@ -149,7 +157,7 @@ final class LibraryController: NSObject {
         }
         if section == .folder(folder.id) { section = .all }
         let openNote = openNoteID
-        perform { try store.deleteFolder(folder.id, notes: choice) }
+        guard perform({ try store.deleteFolder(folder.id, notes: choice) }) else { return }
         if choice == .deleteNotesToo, let openNote, (try? store.note(openNote))?.deletedAt != nil { onOpen(nil) }
         else if openNote != nil { onOpenNoteChanged() }
     }

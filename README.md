@@ -51,7 +51,7 @@ Interviews are on by default; disable **Ask clarifying questions before summariz
 
 Choose a default in Settings or switch providers in the bottom action bar. [Setup instructions](docs/USER_GUIDE.md#choose-a-summarizer).
 
-No transcript library. Your newer clipboard is protected if you copy something else while processing; use **Copy summary** or **Copy formatted text** when ready. [Privacy details](docs/PRIVACY.md).
+Notes are kept only if you choose **Keep my notes**; they stay on this Mac. Your newer clipboard is protected if you copy something else while processing; use **Copy summary** or **Copy formatted text** when ready. [Privacy details](docs/PRIVACY.md).
 
 <details>
 <summary>See the finished summary in Note Ferry</summary>
