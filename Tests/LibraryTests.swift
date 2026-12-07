@@ -262,6 +262,37 @@ extension CoreTests {
         check(try store.source(for: note.id)?.text == "Transcript B" && !note.summaryMayBeOutOfDate, "Recovering B back did not make its summary current again")
         check(try store.discardedSources().map(\.text) == ["Transcript A"], "Swapping sources back lost A")
 
+        // A source and its context travel together: recovering A over an unsummarized B restores A's
+        // speaker context, sends B's with B, and A's summary is current again only because both match.
+        var speakers = try store.createNote()
+        speakers = try store.saveSource(speakers.id, text: "Transcript A", context: "Speakers: Sam, Priya")
+        try store.applySummary(speakers.id, SummaryResult(summaryJSON: "{}", markdown: "# A\n", providerID: ProviderID.claude), keepSourceText: false)
+        let speakersA = try store.discardedSources().first { $0.noteID == speakers.id }!
+        check(speakersA.contextText == "Speakers: Sam, Priya", "Discarded source lost its context")
+        speakers = try store.saveSource(speakers.id, text: "Transcript B", context: "Speakers: Lee")
+        check(speakers.summaryMayBeOutOfDate, "Pasting B did not mark A's summary out of date")
+        _ = try store.recoverSource(speakersA.sourceID)
+        speakers = try store.note(speakers.id)
+        check(try speakers.contextText == "Speakers: Sam, Priya" && (store.source(for: speakers.id))?.text == "Transcript A", "Recovered A came back with another source's context")
+        check(!speakers.summaryMayBeOutOfDate, "A's summary not current after A and its context came back")
+        let speakersB = try store.discardedSources().first { $0.noteID == speakers.id }!
+        check(speakersB.text == "Transcript B" && speakersB.contextText == "Speakers: Lee", "B's context did not go to Recently Deleted with B")
+        _ = try store.recoverSource(speakersB.sourceID)
+        speakers = try store.note(speakers.id)
+        check(speakers.contextText == "Speakers: Lee" && speakers.summaryMayBeOutOfDate, "Recovering B did not bring its context back or mark A's summary out of date")
+
+        // With no current source, a context edited after the discard stays, and the summary is out of date.
+        var edited = try store.createNote()
+        edited = try store.saveSource(edited.id, text: "Transcript C", context: "Speakers: Ana")
+        try store.applySummary(edited.id, SummaryResult(summaryJSON: "{}", markdown: "# C\n", providerID: ProviderID.claude), keepSourceText: false)
+        let sourceC = try store.discardedSources().first { $0.noteID == edited.id }!
+        edited = try store.saveSource(edited.id, text: "", context: "Speakers: Ana, Ben")
+        _ = try store.recoverSource(sourceC.sourceID)
+        edited = try store.note(edited.id)
+        check(edited.contextText == "Speakers: Ana, Ben" && edited.summaryMayBeOutOfDate, "Recovery overwrote a newer context edit or called the summary current")
+        try store.deleteNoteNow(edited.id)
+        check(try store.sourceRecords(for: edited.id).allSatisfy { $0.text == nil && $0.contextText == nil }, "A purge kept the source's context")
+
         // Undo Summarize after a new source is pasted is refused and changes nothing.
         var other = try store.createNote()
         other = try store.saveSource(other.id, text: "Original A", context: "")

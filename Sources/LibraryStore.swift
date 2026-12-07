@@ -62,6 +62,8 @@ struct LibrarySource: Equatable {
     var sourceID: UUID
     var noteID: UUID
     var text: String?
+    /// The context that went with this source when it was saved.
+    var contextText: String?
     var sourceRevisionID: UUID?
     var createdAt: Date
     var discardedAt: Date?
@@ -301,6 +303,7 @@ final class LibraryStore {
             } else {
                 let record = active ?? self.insertSource(noteID: noteID, now: now)
                 record.setValue(text, forKey: "sourceText")
+                record.setValue(contextText, forKey: "contextText")
                 record.setValue(sourceRevision, forKey: "sourceRevisionID")
             }
             note.setValue(contextText, forKey: "contextText")
@@ -555,9 +558,13 @@ final class LibraryStore {
 
     /// Recovers a discarded source onto its note. It comes back as a new source with a new id,
     /// so an earlier purge or a pending discard for the old id never removes it. It stays on this Mac.
-    /// A source the note holds now is never lost: it moves to Recently Deleted in its place, and the
-    /// note's source revision follows the recovered text, so a summary made from the other source
-    /// shows as possibly out of date.
+    ///
+    /// A source and its context travel together. A source the note holds now is never lost: it moves
+    /// to Recently Deleted in its place, taking its context with it, and the recovered source brings
+    /// back the context it was saved with. With no current source, a context edited since stays.
+    /// The note's source revision is the recovered source's only when the note ends up with exactly
+    /// the text and context that revision had; otherwise it gets a new one, so a summary shows as
+    /// current only if it was made from what the note now holds.
     @discardableResult
     func recoverSource(_ sourceID: UUID, now: Date = Date()) throws -> LibrarySource {
         try perform {
@@ -565,12 +572,21 @@ final class LibraryStore {
                   old.value(forKey: "discardedAt") != nil, let noteID = old.value(forKey: "noteID") as? UUID else { throw LibraryError.sourceNotFound }
             do {
                 let note = try self.fetchNote(noteID)
-                if let current = try self.activeSourceObject(for: noteID) { current.setValue(now, forKey: "discardedAt") }
+                let noteContext = note.value(forKey: "contextText") as? String ?? ""
+                let savedContext = old.value(forKey: "contextText") as? String
+                var context = noteContext
+                if let current = try self.activeSourceObject(for: noteID) {
+                    current.setValue(noteContext, forKey: "contextText")
+                    current.setValue(now, forKey: "discardedAt")
+                    if let savedContext { context = savedContext }
+                }
+                let revision = savedContext == context ? old.value(forKey: "sourceRevisionID") as? UUID ?? UUID() : UUID()
                 let restored = self.insertSource(noteID: noteID, now: now)
-                let revision = old.value(forKey: "sourceRevisionID") as? UUID ?? UUID()
                 restored.setValue(old.value(forKey: "sourceText"), forKey: "sourceText")
+                restored.setValue(context, forKey: "contextText")
                 restored.setValue(revision, forKey: "sourceRevisionID")
                 self.context.delete(old)
+                note.setValue(context, forKey: "contextText")
                 note.setValue(revision, forKey: "sourceRevisionID")
                 note.setValue(true, forKey: "hasSource")
                 self.bumpRevision(note, now: now)
@@ -759,6 +775,7 @@ final class LibraryStore {
     /// A purge keeps only the note id, source id and date, never the text.
     private func tombstone(_ record: NSManagedObject, now: Date) {
         record.setValue(nil, forKey: "sourceText")
+        record.setValue(nil, forKey: "contextText")
         if record.value(forKey: "purgedAt") == nil { record.setValue(now, forKey: "purgedAt") }
     }
 
@@ -849,6 +866,7 @@ final class LibraryStore {
         LibrarySource(sourceID: record.value(forKey: "sourceID") as? UUID ?? UUID(),
                       noteID: record.value(forKey: "noteID") as? UUID ?? UUID(),
                       text: record.value(forKey: "sourceText") as? String,
+                      contextText: record.value(forKey: "contextText") as? String,
                       sourceRevisionID: record.value(forKey: "sourceRevisionID") as? UUID,
                       createdAt: record.value(forKey: "createdAt") as? Date ?? .distantPast,
                       discardedAt: record.value(forKey: "discardedAt") as? Date,

@@ -111,6 +111,9 @@ enum LibraryModel {
             attribute("sourceID", .UUIDAttributeType),
             attribute("noteID", .UUIDAttributeType),
             attribute("sourceText", .stringAttributeType),
+            // The context saved with this source, so recovering it brings back the context it was
+            // summarized with, never another source's (such as its speaker names).
+            attribute("contextText", .stringAttributeType),
             attribute("sourceRevisionID", .UUIDAttributeType),
             attribute("createdAt", .dateAttributeType),
             attribute("discardedAt", .dateAttributeType),
