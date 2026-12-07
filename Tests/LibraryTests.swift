@@ -338,6 +338,13 @@ extension CoreTests {
         try store.undoSummary(reUndo)
         check(InterviewProgress.decode(try store.note(reSummarized.id).interviewJSON)?.history.first?.question.excerpt == "Alex: We still need",
               "Undo Summarize didn't bring the quote back with the source")
+        // A source deleted for good after the summary stays gone on Undo, and so do its quotes.
+        let purgeUndo = try store.applySummary(reSummarized.id, SummaryResult(summaryJSON: "{}", markdown: "# Three\n", providerID: ProviderID.codex), keepSourceText: false)
+        check(try store.deleteDiscardedSourcesNow() >= 1, "The discarded source wasn't deleted")
+        try store.undoSummary(purgeUndo)
+        check(try activeSources(reSummarized.id).isEmpty && !store.note(reSummarized.id).hasSource, "Undo brought back a purged source")
+        check(InterviewProgress.decode(try store.note(reSummarized.id).interviewJSON)?.history.first?.question.excerpt == "",
+              "Undo Summarize brought back quotes from a source deleted for good")
         var formatted = try store.createNote()
         formatted = try store.saveSource(formatted.id, text: "Alex: We still need the proposal.", context: "")
         try store.saveInterview(formatted.id, json: record.json())

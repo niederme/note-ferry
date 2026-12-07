@@ -464,6 +464,8 @@ final class LibraryStore {
                 record.setValue(nil, forKey: "discardedAt")
                 note.setValue(true, forKey: "hasSource")
             }
+            // Quotes only come back with their source. A source purged since stays gone, and so do they.
+            if try self.activeSourceObject(for: previous.id) == nil { self.removeInterviewExcerpts(note) }
             self.bumpRevision(note, now: now)
             return note
         }
