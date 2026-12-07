@@ -149,6 +149,16 @@ struct InterviewProgress: Codable, Equatable {
     /// Worth keeping on the note: questions, or a request that was running when the app stopped.
     var hasContent: Bool { hasQuestions || awaitingResponse }
 
+    /// The same interview with the source quotes removed from its questions.
+    func withoutExcerpts() -> InterviewProgress {
+        func strip(_ item: Clarification) -> Clarification {
+            Clarification(id: item.id, question: ClarificationQuestion(question: item.question.question, excerpt: "", options: item.question.options), answer: item.answer)
+        }
+        var copy = self
+        copy.history = history.map(strip); copy.pending = pending.map(strip)
+        return copy
+    }
+
     func json() -> String { String(decoding: (try? JSONEncoder().encode(self)) ?? Data(), as: UTF8.self) }
     static func decode(_ json: String?) -> InterviewProgress? {
         json.flatMap { try? JSONDecoder().decode(InterviewProgress.self, from: Data($0.utf8)) }

@@ -29,6 +29,12 @@ struct HeldSummary {
 
 enum HeldSummaryChoice { case use, discard, cancel }
 
+/// What happened to a finished summary: saved on its note, held because the note changed,
+/// not saved because of an error, or not kept because there's no note to keep it on.
+enum SummarySaveOutcome {
+    case saved, held, failed(Error), notKept
+}
+
 struct FailedRun {
     var error: Error
     var operation: AppDelegate.Operation
@@ -73,16 +79,16 @@ extension AppDelegate {
         case .success(let summary):
             let markdown = SummaryMarkdown.markdown(summary, date: run.date)
             let total = interviewUsage.including(usage)
-            recordLibrarySummary(summary, usage: total, run: run, markdown: markdown)
-            if let id = run.noteID, heldSummaries[id] != nil {
-                detail.stringValue = "\(name) changed while it was being summarized, so the summary is held. Open the note to review it."
-            } else if run.noteID != nil, library != nil {
+            switch recordLibrarySummary(summary, usage: total, run: run, markdown: markdown) {
+            case .saved:
                 detail.stringValue = "\(name) is summarized. Open it to copy the summary."
-            } else {
-                detail.stringValue = "A summary finished, but it couldn’t be kept because note history is off."
-            }
-            if currentNoteID == run.noteID, mode == .result, let id = run.noteID, heldSummaries[id] == nil {
-                loadOpenNote(state: .summary)
+                if currentNoteID == run.noteID, mode == .result { loadOpenNote(state: .summary) }
+            case .held:
+                detail.stringValue = "\(name) changed while it was being summarized, so the summary is held. Open the note to review it."
+            case .failed(let error):
+                detail.stringValue = "A summary finished but couldn’t be saved: \(error.localizedDescription)"
+            case .notKept:
+                detail.stringValue = "A summary finished, but there was no saved note to keep it on."
             }
             NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.informationalRequest)
         case .failure(let error):
@@ -99,6 +105,15 @@ extension AppDelegate {
     /// that only touched its folder or interview record is not a reason to hold it.
     func applyOrHold(_ target: SummaryTarget, _ result: SummaryResult) throws -> SummaryUndo? {
         guard let store = libraryStore else { return nil }
+        // An edit still waiting to autosave counts as a change: save it first, so the check below
+        // sees it. If it can't be saved, hold the result rather than apply it over the edit.
+        if currentNoteID == target.noteID, let saver = sourceAutosaver, saver.hasUnsavedChanges {
+            try? saver.flush()
+            if saver.hasUnsavedChanges {
+                heldSummaries[target.noteID] = HeldSummary(result: result, madeFromSourceRevision: target.sourceRevision)
+                return nil
+            }
+        }
         do {
             return try store.applySummary(target.noteID, result, keepSourceText: history.keepSourceText)
         } catch LibraryError.staleRevision(_) {

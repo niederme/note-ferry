@@ -848,22 +848,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         let initialClipboard = ClipboardSnapshot(.general)
         let model = ProviderSettings.shared.codexModel
-        switch choice {
-        case .skip, .answers:
+        var prepared: InterviewStart?
+        if choice == .skip || choice == .answers {
             // From the Questions state: summarize now with no answers, or with the answers so far.
-            let answers = finishSavedInterview(skipping: choice == .skip)
-            beginSummary(action, text: text, context: context, clarifications: answers, interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
-            return
-        case .continueInterview, nil: break
+            // Answers about a source edited since are only used after Carry On; Start Over asks again.
+            guard let start = prepareInterview() else { return }
+            if start.resuming != nil {
+                let answers = finishSavedInterview(skipping: choice == .skip, sourceRevisionID: start.sourceRevisionID)
+                beginSummary(action, text: text, context: context, clarifications: answers, interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+                return
+            }
+            prepared = start
         }
         if choice == nil, let retry = clarificationRetry, retry.source == text, retry.context == context, retry.provider == selectedProvider {
             beginSummary(action, text: text, context: context, clarifications: retry.answers, interviewUsage: retry.usage, initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
             return
         }
-        if ProviderSettings.shared.clarificationInterviewEnabled || choice == .continueInterview {
+        if ProviderSettings.shared.clarificationInterviewEnabled || choice != nil {
             let provider = selectedProvider
             // With history on, the interview is saved on the note as it goes, and an unfinished one picks up where it stopped (S14).
-            guard let saved = prepareInterview() else { return }
+            guard let saved = prepared ?? prepareInterview() else { return }
             let sheet = InterviewWindow(source: text, context: context, provider: provider, model: model, apiKey: claudeKey, workspaceID: claudeWorkspaceID, resources: Bundle.main.resourceURL!,
                                         resuming: saved.resuming, sourceRevisionID: saved.sourceRevisionID)
             interview = sheet

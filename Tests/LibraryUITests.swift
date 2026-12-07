@@ -518,6 +518,53 @@ verify(app.heldSummaries[runID] == nil && !usedHeld.bodyMarkdown.hasSuffix("Hand
 verify(try store.source(for: runID)?.text?.contains("corrected while it ran") == true, "Using the held summary lost the edited source")
 verify(app.validateMenuItem(undoItem), "Undo Summarize can't bring back the summary the held one replaced")
 
+// An edit still waiting to autosave holds the result too, even with Keep source text off (review P1).
+app.loadOpenNote(state: .source)
+let queuedBody = try store.note(runID).bodyMarkdown
+token = startRun(app, on: runID)
+show(.source, in: app)
+verify(app.mode == .input && app.preview.isEditable && app.isRunningSummary, "The source of a running note can't be edited")
+history.keepSourceText = false
+type("Background run source, edited while it ran and not saved yet. Priya books the venue; Sam owns the budget review.", into: app.preview)
+verify(app.sourceAutosaver?.hasUnsavedChanges == true, "The edit was saved before the run finished, so this doesn't test a queued edit")
+app.finish(token, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+history.keepSourceText = true
+verify(try app.heldSummaries[runID] != nil && store.note(runID).bodyMarkdown == queuedBody, "A result was applied over an edit waiting to autosave")
+verify(try store.source(for: runID)?.text?.contains("edited while it ran") == true && store.note(runID).hasSource, "The queued edit was lost or its source discarded")
+app.heldSummaries[runID] = nil
+
+// A note deleted for good while its summary runs isn't announced as summarized (review P2).
+app.newNote()
+type("Short-lived note. Riley will draft the launch email and Dana will check the pricing table before Friday’s review.", into: app.preview)
+let goneID = app.currentNoteID!
+token = startRun(app, on: goneID)
+app.library!.open(firstID)
+try store.deleteNoteNow(goneID)
+app.finish(token, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(!app.detail.stringValue.contains("is summarized") && app.detail.stringValue.contains("couldn’t be saved"), "A summary for a deleted note was announced as saved")
+
+// Summarize With These Answers asks first when the source changed since the questions (review P1).
+app.newNote()
+type("Answers check. Morgan will send the revised contract on Tuesday, and Lee needs to confirm the delivery address first.", into: app.preview)
+let answersID = app.currentNoteID!
+try app.sourceAutosaver?.flush()
+var oldAnswers = InterviewProgress(provider: SummaryProvider.codex.rawValue, sourceRevisionID: try store.note(answersID).sourceRevisionID)
+oldAnswers.pending = [answered]; oldAnswers.drafts = ["NOVA"]; oldAnswers.selectedOptions = [nil]
+try store.saveInterview(answersID, json: oldAnswers.json())
+type("Answers check, edited. Morgan will send the revised contract on Wednesday, and Lee needs to confirm the delivery address.", into: app.preview)
+try app.sourceAutosaver?.flush()
+app.loadOpenNote(state: .questions)
+verify(app.showingQuestions && app.noteActionButton.title == "Summarize With These Answers", "The answers note isn't in Questions")
+var askedAboutSource = false
+app.askInterviewSourceChanged = { askedAboutSource = true; return .cancel }
+app.noteAction()
+app.askInterviewSourceChanged = AppDelegate.askInterviewSourceChanged
+verify(askedAboutSource, "Summarize With These Answers used answers about an older source without asking")
+verify(app.run == nil && app.interview == nil && !app.isRunningSummary, "Cancel still summarized")
+verify(InterviewProgress.decode(try store.note(answersID).interviewJSON) == oldAnswers, "Cancel changed the saved answers")
+
 // A run that fails while another note is open says so there, and on its note offers waiting or another provider.
 app.loadOpenNote(state: .source)
 token = startRun(app, on: runID)
@@ -538,7 +585,7 @@ app.clearRecovery()
 
 // Turning history off returns to the single 2.1 window and keeps the library on disk.
 let keptCount = try store.notes(in: .all).count
-verify(keptCount == 9, "Expected nine notes before turning history off")
+verify(keptCount == 10, "Expected ten notes before turning history off")
 history.choice = .dontKeep
 app.applyHistorySetting()
 verify(app.library == nil && app.columns.splitViewItems.count == 1, "Turning history off left the library showing")

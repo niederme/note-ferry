@@ -72,13 +72,14 @@ extension AppDelegate {
 
     /// Skip Questions or Summarize With These Answers: drafts become answers, and the interview
     /// is kept as a record of what the summary used. Returns the answers to summarize with.
-    func finishSavedInterview(skipping: Bool) -> [Clarification] {
+    func finishSavedInterview(skipping: Bool, sourceRevisionID: UUID? = nil) -> [Clarification] {
         guard let id = currentNoteID, let store = libraryStore,
               var progress = InterviewProgress.decode(openedNote?.interviewJSON) else { return [] }
         let answers = skipping ? progress.history : progress.answersSoFar
         progress.history = answers
         progress.pending = []; progress.drafts = []; progress.selectedOptions = []
         progress.currentQuestion = 0; progress.awaitingResponse = false
+        if let sourceRevisionID { progress.sourceRevisionID = sourceRevisionID }
         do { try store.saveInterview(id, json: progress.json()) } catch { autosaveFailed(error) }
         return answers
     }
@@ -89,6 +90,8 @@ extension AppDelegate {
               var progress = InterviewProgress.decode(note.interviewJSON), progress.isUnfinished else { return }
         progress.finished = true
         progress.awaitingResponse = false
+        // Excerpts quote the source. With Keep source text off, the source goes, so its quotes do too.
+        if !history.keepSourceText { progress = progress.withoutExcerpts() }
         _ = try? store.saveInterview(id, json: progress.json())
     }
 

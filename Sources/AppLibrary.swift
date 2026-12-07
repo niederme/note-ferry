@@ -272,8 +272,9 @@ extension AppDelegate {
     /// Saves a finished summary on its note. A note that changed since the run began gets the
     /// summary held and offered instead (S14). `markdown` comes from a run that finished in the
     /// background, when the editor isn't showing it.
-    func recordLibrarySummary(_ summary: Summary, usage: TokenUsage?, run: SummaryRun? = nil, markdown: String? = nil) {
-        guard let target = summaryTarget, libraryStore != nil else { return }
+    @discardableResult
+    func recordLibrarySummary(_ summary: Summary, usage: TokenUsage?, run: SummaryRun? = nil, markdown: String? = nil) -> SummarySaveOutcome {
+        guard let target = summaryTarget, libraryStore != nil else { return .notKept }
         summaryTarget = nil
         let providerID: String
         let model: String?
@@ -286,6 +287,7 @@ extension AppDelegate {
         var usageFields: [String: Int] = ["seconds": max(0, Int(Date().timeIntervalSince(run?.started ?? started)))]
         if let usage { usageFields["input"] = usage.input; usageFields["output"] = usage.output }
         let usageJSON = (try? JSONSerialization.data(withJSONObject: usageFields, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) }
+        let outcome: SummarySaveOutcome
         do {
             let json = String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)
             let result = SummaryResult(summaryJSON: json, markdown: markdown ?? resultMarkdown ?? "", providerID: providerID, model: model,
@@ -294,14 +296,18 @@ extension AppDelegate {
                 summaryUndo = undo
                 markInterviewFinished(target.noteID)
                 if !history.keepSourceText { detail.stringValue += " The source moved to Recently Deleted." }
+                outcome = .saved
             } else {
                 detail.stringValue = "The summary finished after this note changed, so it wasn’t applied. Choose Review Held Summary to use it or discard it."
+                outcome = .held
             }
         } catch {
             detail.stringValue = (markdown == nil ? "Copied, but not saved to your library: " : "A summary finished but couldn’t be saved: ") + error.localizedDescription
+            outcome = .failed(error)
         }
         library?.reload()
         refreshLibraryControls()
+        return outcome
     }
 
     /// Format only: the input becomes the note's body.
