@@ -112,6 +112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             self.selectedProvider = ProviderSettings.shared.defaultProvider
             self.refreshProviderControls()
         }
+        controller.history = history
+        controller.onSetupComplete = { [weak self] in self?.showHistoryChoice(upgrading: false) }
+        controller.onHistoryChange = { [weak self] in self?.applyHistorySetting() }
+        controller.onHistoryCommand = { [weak self] command in self?.runHistoryCommand(command) }
         return controller
     }()
     let copyButton = NSButton(title: "Copy summary", target: nil, action: nil)
@@ -134,6 +138,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     /// The current result as Markdown, for Edit > Copy Markdown.
     var resultMarkdown: String?
     var lastWrite: Int?
+    // Note history. All nil or empty with history off.
+    var history = HistorySettings.shared
+    var makeLibraryStore: () throws -> LibraryStore = { try LibraryStore(directory: LibraryStore.defaultDirectory()) }
+    var library: LibraryController?
+    var columns: LibrarySplitViewController!
+    let noteView = NSView()
+    var currentNoteID: UUID?
+    var sourceAutosaver: Autosaver<SourceDraft>?
+    var autosaveFailing = false
+    var summaryUndo: SummaryUndo?
+    var summaryTarget: (noteID: UUID, revision: UUID?)?
+    var viewingDeletedNote = false
+    let noteViewPicker = NSSegmentedControl(labels: ["Summary", "Source"], trackingMode: .selectOne, target: nil, action: nil)
+    lazy var historyChoiceWindow = HistoryChoiceWindow()
     var jobID: UUID?
     var timer: Timer?
     var started = Date()
@@ -159,10 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 20
         root.edgeInsets = NSEdgeInsets(top: 25, left: 28, bottom: 0, right: 28)
         root.translatesAutoresizingMaskIntoConstraints = false
-        window.contentView!.addSubview(root)
+        noteView.addSubview(root)
         commandBar.translatesAutoresizingMaskIntoConstraints = false
-        window.contentView!.addSubview(commandBar)
-        NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor), root.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor), root.topAnchor.constraint(equalTo: window.contentView!.topAnchor), root.bottomAnchor.constraint(equalTo: commandBar.topAnchor, constant: -16)])
+        noteView.addSubview(commandBar)
+        NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo: noteView.leadingAnchor), root.trailingAnchor.constraint(equalTo: noteView.trailingAnchor), root.topAnchor.constraint(equalTo: noteView.topAnchor), root.bottomAnchor.constraint(equalTo: commandBar.topAnchor, constant: -16)])
         let headerText = NSStackView(views: [heading, detail])
         headerText.orientation = .vertical; headerText.alignment = .leading; headerText.spacing = 2
         let icon = NSImageView()
@@ -187,13 +205,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         spinner.style = .bar; spinner.isIndeterminate = true; spinner.isHidden = true
         root.addArrangedSubview(spinner)
         sourceLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        root.addArrangedSubview(sourceLabel)
-        root.setCustomSpacing(8, after: sourceLabel)
+        let labelSpacer = NSView()
+        labelSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        noteViewPicker.target = self; noteViewPicker.action = #selector(showNoteView(_:))
+        noteViewPicker.controlSize = .small
+        noteViewPicker.setAccessibilityLabel("Show the summary or its source")
+        noteViewPicker.isHidden = true
+        let labelRow = NSStackView(views: [sourceLabel, labelSpacer, noteViewPicker])
+        labelRow.orientation = .horizontal; labelRow.alignment = .centerY
+        root.addArrangedSubview(labelRow)
+        root.setCustomSpacing(8, after: labelRow)
         let scroll = EditorScrollView()
         preview.delegate = self
         preview.copyFormattedSelection = { [weak self] in self?.copySelection() ?? false }
         preview.prepareForPaste = { [weak self] in
             guard let self, self.mode == .result else { return }
+            // Pasting over a note's summary starts a new note; the summary stays in the library.
+            if self.library != nil {
+                self.flushNote()
+                self.currentNoteID = nil
+                self.summaryUndo = nil
+                self.library?.setOpenNote(nil)
+            }
             self.clearContext()
             self.preview.isEditable = true
             self.preview.selectAll(nil)
@@ -303,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         providerInfoPopover.behavior = .transient
         copyButton.action = #selector(copySummary)
         copyButton.toolTip = "Copy the formatted result to your clipboard again."
-        newButton.action = #selector(newTranscript)
+        newButton.action = #selector(newNote)
         newButton.toolTip = "Clear this window so you can paste new text."
         restoreButton.action = #selector(restoreClipboard)
         skipInterviewButton.action = #selector(skipInterview)
@@ -311,13 +344,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         recoverySettingsButton.action = #selector(openSettings)
         skipInterviewButton.isHidden = true; retryButton.isHidden = true; recoverySettingsButton.isHidden = true
         cancelButton.action = #selector(cancel); cancelButton.keyEquivalent = "\u{1b}"
-        for view in [header, progress, spinner, sourceLabel, scroll, contextSection, providerAttribution] { view.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -56).isActive = true }
+        for view in [header, progress, spinner, labelRow, scroll, contextSection, providerAttribution] { view.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -56).isActive = true }
         configureCommandBar()
+        let frame = window.frame
+        columns = LibrarySplitViewController(noteView: noteView)
+        window.contentViewController = columns
+        window.setFrame(frame, display: false)
         newTranscript()
+        if history.isOn { openLibrary() }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            try? self?.sourceAutosaver?.flush()
+        }
         if !ProviderSettings.shared.hasCompletedOnboarding {
             DispatchQueue.main.async { [weak self] in self?.providerSettingsWindow.show(onboarding: true) }
+        } else if history.choice == nil {
+            // Upgrading from 2.1: ask once. Nothing is kept until a choice is made.
+            DispatchQueue.main.async { [weak self] in self?.showHistoryChoice(upgrading: true) }
         }
         if let index = arguments.firstIndex(of: "--preview"), arguments.count > index + 1 {
             do {
@@ -353,13 +397,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         appMenu.addItem(withTitle: "Quit Note Ferry", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         let fileItem = NSMenuItem(title: "File", action: nil, keyEquivalent: ""), fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "Clear", action: #selector(newTranscript), keyEquivalent: "n").target = self
+        fileMenu.addItem(withTitle: "New Note", action: #selector(newNote), keyEquivalent: "n").target = self
+        let folder = fileMenu.addItem(withTitle: "New Folder", action: #selector(newFolder), keyEquivalent: "n")
+        folder.target = self; folder.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(withTitle: "Delete Note", action: #selector(deleteCurrentNote), keyEquivalent: "").target = self
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu; menu.addItem(fileItem)
         let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: ""), editMenu = NSMenu(title: "Edit")
         editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
         let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(withTitle: "Undo Summarize", action: #selector(undoSummarize), keyEquivalent: "").target = self
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -376,6 +425,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         textMenu.addItem(withTitle: "Restore Previous Clipboard", action: #selector(restoreClipboard), keyEquivalent: "").target = self
         textMenu.addItem(withTitle: "Show Context", action: #selector(toggleContext), keyEquivalent: "").target = self
         textItem.submenu = textMenu; menu.addItem(textItem)
+        let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: ""), viewMenu = NSMenu(title: "View")
+        let sidebar = viewMenu.addItem(withTitle: "Show Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s")
+        sidebar.keyEquivalentModifierMask = [.command, .control]
+        viewItem.submenu = viewMenu; menu.addItem(viewItem)
         let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: ""), windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
@@ -393,8 +446,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         case #selector(primaryAction):
             item.title = mode == .result ? (operation == .format ? "Copy Formatted Text" : "Copy Summary") : "Summarize & Format"
             return mode == .result || (mode == .input && summaryBlockReason == nil)
-        case #selector(formatInput): return mode == .input && hasText
+        case #selector(formatInput): return mode == .input && hasText && !viewingDeletedNote
         case #selector(newTranscript): return mode != .processing && (hasText || !contextEditor.string.isEmpty)
+        case #selector(newNote):
+            item.title = library == nil ? "Clear" : "New Note"
+            return library == nil ? mode != .processing && (hasText || !contextEditor.string.isEmpty) : canSwitchNotes
+        case #selector(newFolder): return library != nil
+        case #selector(deleteCurrentNote):
+            item.title = viewingDeletedNote ? "Delete Note Now…" : "Delete Note"
+            return library != nil && currentNoteID != nil && canSwitchNotes
+        case #selector(undoSummarize): return canUndoSummary
         case #selector(copyMarkdown): return mode == .result && resultMarkdown != nil
         case #selector(copyContext): return mode == .result && !resultContext.isEmpty && operation != .format
         case #selector(restoreClipboard): return mode == .result && snapshot != nil && lastWrite == NSPasteboard.general.changeCount
@@ -467,6 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         clearContext()
         updatingText = false
         raw = nil; rich = nil; resultMarkdown = nil; snapshot = nil; lastWrite = nil
+        viewingDeletedNote = false
         showInputControls()
         window?.makeFirstResponder(preview)
     }
@@ -566,9 +628,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         primaryButton.keyEquivalent = "\r"
         primaryButton.widthAnchor.constraint(equalToConstant: 168).isActive = true
         NSLayoutConstraint.activate([
-            commandBar.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor, constant: 28),
-            commandBar.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor, constant: -28),
-            commandBar.bottomAnchor.constraint(equalTo: window.contentView!.bottomAnchor, constant: -20)
+            commandBar.leadingAnchor.constraint(equalTo: noteView.leadingAnchor, constant: 28),
+            commandBar.trailingAnchor.constraint(equalTo: noteView.trailingAnchor, constant: -28),
+            commandBar.bottomAnchor.constraint(equalTo: noteView.bottomAnchor, constant: -20)
         ])
     }
     func refreshCommandBar() {
@@ -580,11 +642,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         formatButton.isHidden = false
         formatButton.isEnabled = mode == .input && hasText
         newButton.isHidden = false
-        newButton.isEnabled = mode != .processing && (hasText || !contextEditor.string.isEmpty)
+        newButton.isEnabled = library == nil ? mode != .processing && (hasText || !contextEditor.string.isEmpty) : canSwitchNotes
         providerPicker.isHidden = false; providerPicker.isEnabled = mode == .input
+        if viewingDeletedNote { formatButton.isEnabled = false }
+        refreshLibraryControls()
         providerInfoButton.isHidden = false; providerInfoButton.isEnabled = mode == .input
     }
     var summaryBlockReason: String? {
+        if viewingDeletedNote { return "Recover this note to summarize it." }
         do {
             try Transcript.validate(preview.string)
             try SummaryContext.validate(contextEditor.string)
@@ -651,6 +716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         if notification.object as? NSTextView === contextEditor {
             guard mode == .input else { return }
             showInputControls()
+            noteTextChanged()
             return
         }
         if mode == .result {
@@ -662,6 +728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             rich = nil; resultMarkdown = nil
         }
         showInputControls()
+        noteTextChanged()
     }
     @objc func formatInput() { processInput(.format) }
     @objc func summarizeInput() {
@@ -683,7 +750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return true
     }
     func processInput(_ action: Operation) {
-        guard runner == nil, claudeRunner == nil, localTask == nil, interview == nil, mode == .input else { return }
+        guard runner == nil, claudeRunner == nil, localTask == nil, interview == nil, mode == .input, !viewingDeletedNote else { return }
         operation = action
         let text = preview.string
         if action == .format {
@@ -695,6 +762,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 resultMarkdown = text
                 displayRich(rendered)
                 copyWhenReady()
+                recordLibraryFormat()
             } catch { showError(error) }
             return
         }
@@ -813,6 +881,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         snapshot = initialClipboard
         raw = text; rich = nil; resultMarkdown = nil; lastWrite = nil
         summaryDate = Date() // The title's date. Captured now, so a summary that finishes after midnight keeps its day.
+        prepareLibrarySummary(date: summaryDate!)
         let answers = InterviewSession.summaryText(clarifications)
         resultContext = [SummaryContext.normalized(context), answers.isEmpty ? "" : "Clarifications\n" + answers].filter { !$0.isEmpty }.joined(separator: "\n\n")
         let token = UUID(); jobID = token
@@ -874,8 +943,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             providerExplanation += "\n\n" + progress.stringValue + "\nElapsed time covers summary generation only. Token counts include reported interview usage."
             progress.isHidden = true
             copyWhenReady()
+            recordLibrarySummary(note, usage: interviewUsage.including(usage))
             NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.informationalRequest)
         case .failure(let error):
+            summaryTarget = nil
             if var retry = clarificationRetry {
                 retry.usage.record(usage)
                 clarificationRetry = retry
@@ -1055,10 +1126,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return true
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard flushNote() else { return false }
         sender.orderOut(nil)
         return false
     }
-    func applicationWillTerminate(_ notification: Notification) { interview?.stop(); runner?.cancel(); claudeRunner?.cancel(); localTask?.cancel() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        flushNote() ? .terminateNow : .terminateCancel
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        interview?.stop(); runner?.cancel(); claudeRunner?.cancel(); localTask?.cancel()
+        try? sourceAutosaver?.flush()
+        leaveCurrentNote()
+    }
 }
 
 let app = NSApplication.shared

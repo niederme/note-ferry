@@ -74,6 +74,7 @@ make build     # Rebuild build/Note Ferry.app; use BUILD_APP_PATH below if it is
 make test      # Run the automated checks
 ./scripts/test-interview-ui.sh  # Exercise the interview sheet with synthetic model responses
 ./scripts/test-design-ui.sh     # Check setup, bottom actions, recovery, and compact layouts
+./scripts/test-library-ui.sh    # Check the history choice, library columns, autosave, folders, search and Recently Deleted
 ./scripts/test-autosave.sh      # Force quit a typing process and check autosave lost at most about a second (about 70 s)
 make install   # Build and install in ~/Applications
 ```

@@ -205,7 +205,7 @@ final class LibraryStore {
         try perform { try self.snapshot(self.fetchNote(id)) }
     }
 
-    enum Section: Equatable { case all, readyToSummarize, folder(UUID), recentlyDeleted }
+    enum Section: Hashable { case all, readyToSummarize, folder(UUID), recentlyDeleted }
 
     /// Notes in a sidebar section, newest first. Search matches the title and body; with
     /// `includeSource` it also matches kept source text on this Mac.
