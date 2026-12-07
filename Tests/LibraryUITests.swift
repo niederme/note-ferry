@@ -17,6 +17,30 @@ func capture(_ window: NSWindow, _ name: String) throws {
         try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/library-ui/\(name).png"))
     }
 }
+/// Picks a state in the note's Source / Questions / Summary switch, the way a click does.
+func show(_ state: NoteState, in app: AppDelegate) {
+    guard let index = app.noteStates.firstIndex(of: state) else { fputs("FAIL: The switch has no \(state) state\n", stderr); exit(1) }
+    app.noteViewPicker.selectedSegment = index
+    app.showNoteView(app.noteViewPicker)
+}
+/// Starts a summary run on a note the way beginSummary does, with a stand-in task instead of a provider.
+func startRun(_ app: AppDelegate, on id: UUID) -> UUID {
+    app.library!.open(id)
+    _ = app.flushNote()
+    app.loadOpenNote(state: .source)
+    app.operation = .codex
+    app.raw = app.preview.string
+    app.summaryDate = Date()
+    app.prepareLibrarySummary(date: app.summaryDate!)
+    let token = UUID()
+    app.jobID = token
+    app.mode = .processing
+    app.showProcessing(.codex, text: app.raw!)
+    app.run = SummaryRun(token: token, noteID: app.summaryTarget?.noteID, operation: .codex, date: app.summaryDate!, text: app.raw!,
+                         context: "", snapshot: ClipboardSnapshot(.general), started: Date())
+    app.localTask = Task { try? await Task.sleep(nanoseconds: 600_000_000_000) }
+    return token
+}
 /// Types into the editor the way a person does, so textDidChange runs.
 func type(_ text: String, into view: NSTextView) {
     view.window?.makeFirstResponder(view)
@@ -95,20 +119,19 @@ verify(first.providerID == ProviderID.codex && first.usageJSON?.contains("\"inpu
 verify(first.meetingDate != nil, "Summarizing didn't date the note")
 verify(app.library!.list.rows.count == 1 && first.listTitle == "Launch planning", "The list title isn't the summary title")
 verify(try store.notes(in: .readyToSummarize).isEmpty, "A summarized note is still ready to summarize")
-verify(!app.noteViewPicker.isHidden && app.noteViewPicker.selectedSegment == 0, "Summary/Source switch is missing")
+verify(!app.noteViewPicker.isHidden && app.noteStates == [.source, .summary] && app.noteStates[app.noteViewPicker.selectedSegment] == .summary, "Source/Summary switch is missing")
+verify(app.noteViewPicker.label(forSegment: 0) == "Source" && app.noteViewPicker.label(forSegment: 1) == "Summary", "The switch isn't in Source, Summary order")
 let undoItem = NSMenuItem(title: "Undo Summarize", action: #selector(AppDelegate.undoSummarize), keyEquivalent: "")
 verify(app.validateMenuItem(undoItem), "Undo Summarize is unavailable after a summary")
 
 // The Source switch shows the source; editing it marks the summary out of date.
-app.noteViewPicker.selectedSegment = 1
-app.showNoteView(app.noteViewPicker)
+show(.source, in: app)
 verify(app.mode == .input && app.preview.string.hasPrefix("Jamie:"), "Source view doesn't show the source")
 type("Jamie: The NOVA proposal is ready. Casey will send it.", into: app.preview)
 try app.sourceAutosaver?.flush()
 verify(try store.note(firstID).summaryMayBeOutOfDate, "Editing the source didn't mark the summary out of date")
 verify(!app.validateMenuItem(undoItem), "Undo Summarize offered after the source changed")
-app.noteViewPicker.selectedSegment = 0
-app.showNoteView(app.noteViewPicker)
+show(.summary, in: app)
 verify(app.mode == .result && app.detail.stringValue.contains("source changed"), "The summary doesn't say it may be out of date")
 try capture(app.window, "library-summary")
 
@@ -142,12 +165,12 @@ app.newNote()
 app.library!.open(secondID)
 verify(try store.notes(in: .all).count == 3, "An empty note was left behind after switching")
 
-// Notes can't change while a summary runs.
-app.mode = .processing
-verify(!app.library!.canSwitchNotes(), "The list allows switching notes during a summary")
+// Notes can't change while an interview sheet is asking. (A running summary doesn't block; see below.)
+app.interview = InterviewWindow(source: "x", context: "", provider: .codex, model: nil, apiKey: nil, workspaceID: nil, resources: URL(fileURLWithPath: "Resources"))
+verify(!app.library!.canSwitchNotes(), "The list allows switching notes during an interview")
 app.library!.list.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-verify(app.currentNoteID == secondID, "Selecting a row switched notes during a summary")
-app.mode = .result
+verify(app.currentNoteID == secondID, "Selecting a row switched notes during an interview")
+app.interview = nil
 
 // Folders: new notes go in the selected folder, and moving a note changes its folder.
 let folder = try store.createFolder(named: "Projects")
@@ -291,11 +314,19 @@ app.prepareLibrarySummary(date: app.summaryDate!)
 app.display(summary)
 app.recordLibrarySummary(summary, usage: nil)
 verify(try store.note(kindID).kind == .summary, "Summarizing a formatted note left it as Format Only")
+app.undoSummarize()
+verify(try store.note(kindID).kind == .format, "Undo Summarize didn't restore Format Only")
+app.loadOpenNote(preferSource: true)
+app.operation = .claude
+app.raw = app.preview.string
+app.summaryDate = Date()
+app.prepareLibrarySummary(date: app.summaryDate!)
+app.display(summary)
+app.recordLibrarySummary(summary, usage: nil)
 app.library!.open(firstID)
 app.library!.open(kindID)
 verify(app.operation == .claude && app.privacy.stringValue == "Summarized with Claude", "A summarized note reopens with Format Only attribution")
-app.undoSummarize()
-verify(try store.note(kindID).kind == .format, "Undo Summarize didn't restore Format Only")
+verify(!app.validateMenuItem(undoItem), "Undo Summarize outlived closing the note")
 app.operation = .format
 app.raw = app.preview.string
 app.resultMarkdown = app.preview.string
@@ -304,9 +335,257 @@ try store.applyFormat(kindID, keepSourceText: true)
 let reformatted = try store.note(kindID)
 verify(reformatted.kind == .format && reformatted.summaryJSON == nil && reformatted.providerID == nil && reformatted.model == nil && reformatted.usageJSON == nil, "Format Only kept the earlier summary's details")
 
+// An unfinished interview is saved on its note and shows as the Questions state (S11, S14).
+app.library!.sidebar.select(.all)
+app.newNote()
+type("Jamie: I can send it Friday. Alex: We still need to review the proposal.", into: app.preview)
+let askedID = app.currentNoteID!
+try app.sourceAutosaver?.flush()
+let answered = Clarification(id: "a1", question: ClarificationQuestion(question: "Which project is this?", excerpt: "", options: []), answer: "NOVA")
+let skipped = Clarification(id: "a2", question: ClarificationQuestion(question: "Is Friday this week?", excerpt: "", options: []), answer: "")
+let waiting = Clarification(id: "a3", question: ClarificationQuestion(question: "Who is Alex?", excerpt: "", options: []), answer: "")
+var asked = InterviewProgress(provider: SummaryProvider.codex.rawValue, sourceRevisionID: try store.note(askedID).sourceRevisionID)
+asked.history = [answered, skipped]; asked.pending = [waiting]; asked.drafts = [""]; asked.selectedOptions = [nil]; asked.round = 2
+app.interviewAutosaver?.update(InterviewDraft(noteID: askedID, json: asked.json()))
+verify(app.flushNote(), "Interview progress didn't save")
+verify(InterviewProgress.decode(try store.note(askedID).interviewJSON) == asked, "Interview progress wasn't saved on the note")
+app.library!.open(firstID)
+app.library!.open(askedID)
+verify(app.showingQuestions && app.noteStates == [.source, .questions], "An unfinished interview didn't open in the Questions state")
+verify(app.noteStates[app.noteViewPicker.selectedSegment] == .questions && !app.noteViewPicker.isHidden, "The switch doesn't show Questions")
+verify(app.preview.string.contains("NOVA") && app.preview.string.contains("Skipped") && app.preview.string.contains("Unanswered"), "Questions don't show answers, skipped and unanswered ones")
+verify(!app.preview.isEditable, "The Questions record is editable")
+verify(app.primaryButton.title == "Continue Interview" && app.primaryButton.isEnabled, "Questions has no Continue Interview")
+verify(!app.noteActionButton.isHidden && app.noteActionButton.title == "Summarize With These Answers", "Questions with answers doesn't offer Summarize With These Answers")
+verify(app.formatButton.isHidden, "Format Only shows in the Questions state")
+let formatItem = NSMenuItem(title: "Format Only", action: #selector(AppDelegate.formatInput), keyEquivalent: "")
+verify(!app.validateMenuItem(formatItem), "Format Only is available in the Questions state")
+app.processInput(.codex)
+verify(app.interview == nil && app.mode == .input && app.showingQuestions, "Summarizing ran on the Questions record")
+try capture(app.window, "library-questions")
+show(.source, in: app)
+verify(app.mode == .input && !app.showingQuestions && app.preview.string.hasPrefix("Jamie:"), "The Source state doesn't show the source")
+verify(try store.source(for: askedID)?.text?.hasPrefix("Jamie:") == true, "Showing Questions changed the source")
+show(.questions, in: app)
+verify(app.showingQuestions, "The switch doesn't go back to Questions")
+
+// With nothing answered it's Skip Questions; a request running at quit reopens with Retry, never resent.
+var unanswered = asked
+unanswered.history = [skipped]; unanswered.pending = []; unanswered.drafts = []; unanswered.selectedOptions = []; unanswered.awaitingResponse = true
+try store.saveInterview(askedID, json: unanswered.json())
+app.reloadOpenNote()
+verify(app.showingQuestions && app.primaryButton.title == "Retry Questions", "A request cut off at quit doesn't reopen with Retry Questions")
+verify(app.noteActionButton.title == "Skip Questions", "Questions with no answers doesn't offer Skip Questions")
+verify(app.interview == nil, "Reopening resent the cut-off request")
+
+// Starting the interview again picks up the saved one; a changed source asks first.
+try store.saveInterview(askedID, json: asked.json())
+app.loadOpenNote(state: .source)
+var sourceQuestionAsked = false
+app.askInterviewSourceChanged = { sourceQuestionAsked = true; return .startOver }
+var start = app.prepareInterview()
+verify(start?.resuming == asked && !sourceQuestionAsked, "The saved interview isn't picked up")
+type("Jamie: I can send it Monday. Alex: We still need to review the proposal.", into: app.preview)
+start = app.prepareInterview()
+verify(sourceQuestionAsked && start != nil && start?.resuming == nil, "Start Over kept the old questions")
+app.askInterviewSourceChanged = { .carryOn }
+start = app.prepareInterview()
+verify(try start?.resuming == asked && start?.sourceRevisionID == store.note(askedID).sourceRevisionID, "Carry On didn't keep the answers")
+app.askInterviewSourceChanged = { .cancel }
+verify(app.prepareInterview() == nil, "Cancel still started the interview")
+app.askInterviewSourceChanged = AppDelegate.askInterviewSourceChanged
+// An interview that ends before asking anything leaves the note's interview as it was.
+app.endInterview(InterviewStart(noteID: askedID, previousJSON: asked.json()), progress: InterviewProgress(provider: "codex", awaitingResponse: true))
+verify(InterviewProgress.decode(try store.note(askedID).interviewJSON) == asked, "An interview that asked nothing replaced the saved one")
+
+// Summarize With These Answers keeps the interview as a record; the summary finishes it.
+app.loadOpenNote(state: .questions)
+let usedAnswers = app.finishSavedInterview(skipping: false)
+verify(usedAnswers.map(\.answer) == ["NOVA", "", ""], "The answers so far weren't used")
+app.loadOpenNote(state: .source)
+app.operation = .codex
+app.raw = app.preview.string
+app.summaryDate = Date()
+app.started = Date().addingTimeInterval(-75)
+app.prepareLibrarySummary(date: app.summaryDate!)
+app.display(summary)
+app.recordLibrarySummary(summary, usage: TokenUsage(input: 1200, output: 340))
+let finishedInterview = InterviewProgress.decode(try store.note(askedID).interviewJSON)
+verify(finishedInterview?.finished == true && finishedInterview?.pending.isEmpty == true, "The summary didn't finish the interview")
+app.library!.open(firstID)
+app.library!.open(askedID)
+verify(app.mode == .result && app.noteStates == [.source, .questions, .summary], "Summary isn't the default once there is one, with Questions kept")
+show(.questions, in: app)
+verify(app.noteActionButton.isHidden && app.primaryButton.title == "Summarize Again", "A finished interview still offers to continue")
+show(.summary, in: app)
+
+// Details shows the date and where it came from, summarizer, model, tokens, time and Apple Notes.
+verify(!app.detailsButton.isHidden, "Details button is missing")
+var details = app.detailsText() ?? ""
+verify(details.contains("set when it was first summarized") && details.contains("Summarizer: Codex"), "Details doesn't show the date's origin or summarizer")
+verify(details.contains("Tokens: 1,200 input / 340 output") && details.contains("Time: 1:15"), "Details doesn't show tokens and time")
+verify(details.contains("Apple Notes: not exported yet"), "Details doesn't show the Apple Notes state")
+try store.recordExport(askedID, macName: "Studio", account: "iCloud", folderName: "Meetings")
+details = app.detailsText() ?? ""
+verify(details.contains("exported to Meetings in iCloud from Studio"), "Details doesn't show the export")
+app.showDetails()
+verify(app.detailsPopover.isShown, "Details popover didn't open")
+try capture(app.window, "library-details")
+app.detailsPopover.close()
+
+// Summarize Again: shown on a summary; an edited summary warns first, with Cancel as the default (S13, S50).
+verify(!app.noteActionButton.isHidden && app.noteActionButton.title == "Summarize Again" && app.noteActionButton.isEnabled, "Summarize Again is missing")
+var warned = false
+app.confirmReplaceEdits = { _, done in warned = true; done(false) }
+let generated = try store.note(askedID).bodyMarkdown
+try store.saveBody(askedID, markdown: generated + "\n\nMy own note.")
+app.reloadOpenNote()
+app.summarizeAgain()
+verify(warned && app.mode == .result && app.interview == nil, "Cancelling the warning still summarized")
+verify(try store.note(askedID).bodyMarkdown.hasSuffix("My own note."), "Cancelling the warning changed the summary")
+app.confirmReplaceEdits = AppDelegate.confirmReplaceEdits
+
+// Revert to Generated puts back the latest generated summary.
+let revertItem = NSMenuItem(title: "Revert to Generated Summary", action: #selector(AppDelegate.revertToGeneratedSummary), keyEquivalent: "")
+verify(app.validateMenuItem(revertItem), "Revert is unavailable for an edited summary")
+let earlierConfirm = app.confirmHistoryCommand
+app.confirmHistoryCommand = { _, _, _ in true }
+app.revertToGeneratedSummary()
+verify(try store.note(askedID).bodyMarkdown == generated && !app.validateMenuItem(revertItem), "Revert didn't restore the generated summary")
+app.confirmHistoryCommand = earlierConfirm
+
+// With the source no longer kept, Summarize Again becomes Paste New Source.
+history.keepSourceText = false
+try store.applySummary(askedID, SummaryResult(summaryJSON: "{}", markdown: generated, providerID: ProviderID.codex, model: nil, usageJSON: nil,
+                                               startedFromRevision: store.note(askedID).revisionID), keepSourceText: false)
+history.keepSourceText = true
+app.reloadOpenNote()
+verify(app.noteActionButton.title == "Paste New Source", "A note without its source still offers Summarize Again")
+app.noteAction()
+verify(app.mode == .input && app.preview.string.isEmpty && app.preview.isEditable && app.currentNoteID == askedID, "Paste New Source didn't open an empty source for this note")
+type("A new source for the same note.", into: app.preview)
+try app.sourceAutosaver?.flush()
+verify(try store.source(for: askedID)?.text == "A new source for the same note." && store.note(askedID).summaryMayBeOutOfDate, "The new source wasn't saved on the note")
+
+// A summary keeps running when another note is opened, and finishes for its own note (S14).
+app.library!.sidebar.select(.all)
+app.newNote()
+type("Background run source. Priya will book the venue; Sam owns the budget review before Thursday’s offsite planning call.", into: app.preview)
+let runID = app.currentNoteID!
+let clipboardBefore = NSPasteboard.general.changeCount
+var token = startRun(app, on: runID)
+verify(app.isRunningSummary && app.mode == .processing && app.library!.canSwitchNotes(), "Notes can't be switched while a summary runs")
+app.library!.open(firstID)
+verify(app.currentNoteID == firstID && app.mode != .processing && app.isRunningSummary, "Opening another note stopped or kept showing the run")
+verify(app.spinner.isHidden && app.cancelButton.isHidden, "The other note shows the run's progress")
+verify(app.summaryBlockReason?.contains("Another note is being summarized") == true, "Another summary could start during a run")
+app.library!.open(runID)
+verify(app.mode == .processing && !app.cancelButton.isHidden && app.preview.string.hasPrefix("Background run"), "Going back doesn't show the run's progress")
+try capture(app.window, "library-running")
+app.library!.open(firstID)
+app.finish(token, result: .success(summary), usage: TokenUsage(input: 7, output: 3))
+app.localTask?.cancel(); app.localTask = nil
+verify(try store.note(runID).summaryJSON != nil && store.note(runID).bodyMarkdown.contains("Launch planning"), "A run that finished in the background wasn't saved on its note")
+verify(app.currentNoteID == firstID && app.mode == .result && app.detail.stringValue.contains("is summarized"), "Finishing in the background changed the open note or said nothing")
+verify(NSPasteboard.general.changeCount == clipboardBefore, "A background summary wrote the clipboard")
+verify(!app.isRunningSummary && app.run == nil, "The run didn't end")
+
+// A move doesn't hold the result; a source edit does, and the held summary is offered, never applied over the edit.
+token = startRun(app, on: runID)
+app.library!.open(firstID)
+try store.moveNote(runID, to: folder.id)
+app.finish(token, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(app.heldSummaries[runID] == nil, "Moving the note held its summary")
+let beforeEdit = try store.note(runID).bodyMarkdown
+try store.saveBody(runID, markdown: beforeEdit + "\n\nHand edit")
+token = startRun(app, on: runID)
+app.library!.open(firstID)
+try store.saveSource(runID, text: "Background run source, corrected while it ran. Priya books the venue; Sam owns the budget review before the call.", context: "")
+app.finish(token, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(app.heldSummaries[runID] != nil && app.detail.stringValue.contains("held"), "A result for a changed note wasn't held")
+verify(try store.note(runID).bodyMarkdown.hasSuffix("Hand edit"), "A held summary was applied over edits")
+app.library!.open(runID)
+verify(!app.noteActionButton.isHidden && app.noteActionButton.title == "Review Held Summary…", "The held summary isn't offered")
+app.askAboutHeldSummary = { .cancel }
+app.noteAction()
+verify(app.heldSummaries[runID] != nil, "Cancel dropped the held summary")
+app.askAboutHeldSummary = { .use }
+app.noteAction()
+let usedHeld = try store.note(runID)
+verify(app.heldSummaries[runID] == nil && !usedHeld.bodyMarkdown.hasSuffix("Hand edit") && usedHeld.summaryMayBeOutOfDate, "Using the held summary didn't apply it as out of date")
+verify(try store.source(for: runID)?.text?.contains("corrected while it ran") == true, "Using the held summary lost the edited source")
+verify(app.validateMenuItem(undoItem), "Undo Summarize can't bring back the summary the held one replaced")
+
+// An edit still waiting to autosave holds the result too, even with Keep source text off (review P1).
+app.loadOpenNote(state: .source)
+let queuedBody = try store.note(runID).bodyMarkdown
+token = startRun(app, on: runID)
+show(.source, in: app)
+verify(app.mode == .input && app.preview.isEditable && app.isRunningSummary, "The source of a running note can't be edited")
+history.keepSourceText = false
+type("Background run source, edited while it ran and not saved yet. Priya books the venue; Sam owns the budget review.", into: app.preview)
+verify(app.sourceAutosaver?.hasUnsavedChanges == true, "The edit was saved before the run finished, so this doesn't test a queued edit")
+app.finish(token, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+history.keepSourceText = true
+verify(try app.heldSummaries[runID] != nil && store.note(runID).bodyMarkdown == queuedBody, "A result was applied over an edit waiting to autosave")
+verify(try store.source(for: runID)?.text?.contains("edited while it ran") == true && store.note(runID).hasSource, "The queued edit was lost or its source discarded")
+app.heldSummaries[runID] = nil
+
+// A note deleted for good while its summary runs isn't announced as summarized (review P2).
+app.newNote()
+type("Short-lived note. Riley will draft the launch email and Dana will check the pricing table before Friday’s review.", into: app.preview)
+let goneID = app.currentNoteID!
+token = startRun(app, on: goneID)
+app.library!.open(firstID)
+try store.deleteNoteNow(goneID)
+app.finish(token, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(!app.detail.stringValue.contains("is summarized") && app.detail.stringValue.contains("couldn’t be saved"), "A summary for a deleted note was announced as saved")
+
+// Summarize With These Answers asks first when the source changed since the questions (review P1).
+app.newNote()
+type("Answers check. Morgan will send the revised contract on Tuesday, and Lee needs to confirm the delivery address first.", into: app.preview)
+let answersID = app.currentNoteID!
+try app.sourceAutosaver?.flush()
+var oldAnswers = InterviewProgress(provider: SummaryProvider.codex.rawValue, sourceRevisionID: try store.note(answersID).sourceRevisionID)
+oldAnswers.pending = [answered]; oldAnswers.drafts = ["NOVA"]; oldAnswers.selectedOptions = [nil]
+try store.saveInterview(answersID, json: oldAnswers.json())
+type("Answers check, edited. Morgan will send the revised contract on Wednesday, and Lee needs to confirm the delivery address.", into: app.preview)
+try app.sourceAutosaver?.flush()
+app.loadOpenNote(state: .questions)
+verify(app.showingQuestions && app.noteActionButton.title == "Summarize With These Answers", "The answers note isn't in Questions")
+var askedAboutSource = false
+app.askInterviewSourceChanged = { askedAboutSource = true; return .cancel }
+app.noteAction()
+app.askInterviewSourceChanged = AppDelegate.askInterviewSourceChanged
+verify(askedAboutSource, "Summarize With These Answers used answers about an older source without asking")
+verify(app.run == nil && app.interview == nil && !app.isRunningSummary, "Cancel still summarized")
+verify(InterviewProgress.decode(try store.note(answersID).interviewJSON) == oldAnswers, "Cancel changed the saved answers")
+
+// A run that fails while another note is open says so there, and on its note offers waiting or another provider.
+app.loadOpenNote(state: .source)
+token = startRun(app, on: runID)
+app.library!.open(firstID)
+app.finish(token, result: .failure(AppError.unavailable("Claude is unavailable right now. Wait a little and try again.")), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(app.detail.stringValue.contains("couldn’t be summarized") && app.currentNoteID == firstID, "A background failure wasn't reported")
+app.library!.open(runID)
+app.loadOpenNote(state: .source)
+verify(app.failedRuns[runID] == nil, "The failure stayed pending after it was shown")
+app.failedRuns[runID] = FailedRun(error: AppError.unavailable("Claude is unavailable right now."), operation: .claude)
+app.loadOpenNote(state: .source)
+verify(app.detail.stringValue.contains("unavailable") && !app.otherProviderButton.isHidden && app.retryButton.title == "Try Again" && app.recoverySettingsButton.isHidden,
+       "An unavailable provider doesn't offer Try Again and Choose Another Provider")
+app.showError(AppError.message("Claude returned 401."))
+verify(app.otherProviderButton.isHidden && app.retryButton.title == "Retry", "Another provider is offered for an error that isn't about availability")
+app.clearRecovery()
+
 // Turning history off returns to the single 2.1 window and keeps the library on disk.
 let keptCount = try store.notes(in: .all).count
-verify(keptCount == 7, "Expected seven notes before turning history off")
+verify(keptCount == 10, "Expected ten notes before turning history off")
 history.choice = .dontKeep
 app.applyHistorySetting()
 verify(app.library == nil && app.columns.splitViewItems.count == 1, "Turning history off left the library showing")

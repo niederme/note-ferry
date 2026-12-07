@@ -76,12 +76,12 @@ final class ClaudeRunner: @unchecked Sendable {
             active.cancel()
             lock.lock(); let wasCancelled = cancelled; lock.unlock()
             if wasCancelled { throw CancellationError() }
-            throw AppError.message("Claude took longer than 10 minutes. Your clipboard is unchanged. Try again.")
+            throw AppError.unavailable("Claude took longer than 10 minutes. Your clipboard is unchanged. Try again.")
         }
         lock.lock(); let wasCancelled = cancelled; lock.unlock()
         if wasCancelled { throw CancellationError() }
         if networkError != nil {
-            throw AppError.message("Claude couldn't connect. Check your internet connection and try again. Your clipboard is unchanged.")
+            throw AppError.unavailable("Claude couldn't connect. Check your internet connection and try again. Your clipboard is unchanged.")
         }
         guard let response = response as? HTTPURLResponse, let data else {
             throw AppError.message("Claude returned no response. Your clipboard is unchanged. Try again.")
@@ -97,7 +97,9 @@ final class ClaudeRunner: @unchecked Sendable {
         case 402:
             throw AppError.message("Your Anthropic API account needs billing or credits. Check your Anthropic account and try again. Your clipboard is unchanged.")
         case 429:
-            throw AppError.message("Claude is rate limiting requests. Wait a little and try again. Your clipboard is unchanged.")
+            throw AppError.unavailable("Claude is rate limiting requests. Wait a little and try again. Your clipboard is unchanged.")
+        case 500...599:
+            throw AppError.unavailable("Claude is unavailable right now (HTTP \(response.statusCode)). Wait a little and try again, or choose another summarizer. Your clipboard is unchanged.")
         default:
             throw AppError.message("Claude couldn't complete the summary (HTTP \(response.statusCode)). Your clipboard is unchanged. Try again.")
         }

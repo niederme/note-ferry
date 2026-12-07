@@ -158,9 +158,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var sourceAutosaver: Autosaver<SourceDraft>?
     var autosaveFailing = false
     var summaryUndo: SummaryUndo?
-    var summaryTarget: (noteID: UUID, revision: UUID?)?
+    var summaryTarget: SummaryTarget?
+    /// The summary in flight. It keeps running when another note is opened (S14).
+    var run: SummaryRun?
+    /// Summaries that finished after their note changed: held, never applied over the edits.
+    var heldSummaries: [UUID: HeldSummary] = [:]
+    /// Summaries that failed while another note was open, shown when their note opens again.
+    var failedRuns: [UUID: FailedRun] = [:]
+    var askAboutHeldSummary: () -> HeldSummaryChoice = AppDelegate.askAboutHeldSummary
+    let otherProviderButton = NSButton(title: "Choose Another Provider", target: nil, action: nil)
     var viewingDeletedNote = false
-    let noteViewPicker = NSSegmentedControl(labels: ["Summary", "Source"], trackingMode: .selectOne, target: nil, action: nil)
+    /// Source, Questions and Summary: the states of the open note that it has (S11).
+    let noteViewPicker = NSSegmentedControl(labels: ["Source", "Summary"], trackingMode: .selectOne, target: nil, action: nil)
+    var noteStates: [NoteState] = []
+    /// The Questions state is showing. The editor then holds a read-only record, never source text.
+    var showingQuestions = false
+    /// Set by the Questions state's buttons, and used by the next run of processInput.
+    var resumeChoice: ResumeChoice?
+    var interviewAutosaver: Autosaver<InterviewDraft>?
+    /// Summarize Again, Paste New Source, Skip Questions or Summarize With These Answers.
+    let noteActionButton = NSButton(title: "Summarize Again", target: nil, action: nil)
+    let detailsButton = NSButton(title: "Details", target: nil, action: nil)
+    let detailsPopover = NSPopover()
+    var confirmReplaceEdits: (NSWindow, @escaping (Bool) -> Void) -> Void = AppDelegate.confirmReplaceEdits
+    var askInterviewSourceChanged: () -> InterviewSourceChoice = AppDelegate.askInterviewSourceChanged
     lazy var historyChoiceWindow = HistoryChoiceWindow()
     var jobID: UUID?
     var timer: Timer?
@@ -219,9 +240,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         labelSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         noteViewPicker.target = self; noteViewPicker.action = #selector(showNoteView(_:))
         noteViewPicker.controlSize = .small
-        noteViewPicker.setAccessibilityLabel("Show the summary or its source")
+        noteViewPicker.setAccessibilityLabel("Show the note’s source, questions or summary")
         noteViewPicker.isHidden = true
-        let labelRow = NSStackView(views: [sourceLabel, labelSpacer, noteViewPicker])
+        configureDetailsButton()
+        let labelRow = NSStackView(views: [sourceLabel, labelSpacer, detailsButton, noteViewPicker])
         labelRow.orientation = .horizontal; labelRow.alignment = .centerY
         root.addArrangedSubview(labelRow)
         root.setCustomSpacing(8, after: labelRow)
@@ -322,12 +344,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         buttonSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         buttonSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let buttons = actionButtons
-        for view in [restoreButton, retryButton, recoverySettingsButton, skipInterviewButton, buttonSpacer, cancelButton] { buttons.addArrangedSubview(view) }
+        for view in [restoreButton, retryButton, otherProviderButton, recoverySettingsButton, skipInterviewButton, buttonSpacer, cancelButton] { buttons.addArrangedSubview(view) }
         buttons.orientation = .horizontal; buttons.alignment = .centerY; buttons.spacing = 10
         root.addArrangedSubview(buttons)
         actionButtonsWidth = buttons.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -56)
         actionButtonsWidth?.isActive = true
-        for button in [formatButton, summarizeButton, copyButton, newButton, restoreButton, cancelButton, skipInterviewButton, retryButton, recoverySettingsButton] { button.bezelStyle = .rounded; button.target = self }
+        for button in [formatButton, summarizeButton, copyButton, newButton, restoreButton, cancelButton, skipInterviewButton, retryButton, otherProviderButton, recoverySettingsButton] { button.bezelStyle = .rounded; button.target = self }
+        otherProviderButton.action = #selector(chooseAnotherProvider)
+        otherProviderButton.isHidden = true
         formatButton.action = #selector(formatInput)
         formatButton.toolTip = "Keep the wording, format locally, and copy the result. No AI required."
         summarizeButton.action = #selector(summarizeInput)
@@ -421,6 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(withTitle: "Undo Summarize", action: #selector(undoSummarize), keyEquivalent: "").target = self
+        editMenu.addItem(withTitle: "Revert to Generated Summary", action: #selector(revertToGeneratedSummary), keyEquivalent: "").target = self
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -455,10 +480,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let hasText = !preview.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         switch item.action {
+        case #selector(primaryAction) where showingQuestions:
+            item.title = primaryButton.title
+            return primaryButton.isEnabled
         case #selector(primaryAction):
             item.title = mode == .result ? (operation == .format ? "Copy Formatted Text" : "Copy Summary") : "Summarize & Format"
             return mode == .result || (mode == .input && summaryBlockReason == nil)
-        case #selector(formatInput): return mode == .input && hasText && !viewingDeletedNote
+        case #selector(formatInput): return mode == .input && hasText && !viewingDeletedNote && !showingQuestions && !isRunningSummary
         case #selector(newTranscript): return mode != .processing && (hasText || !contextEditor.string.isEmpty)
         case #selector(newNote):
             item.title = library == nil ? "Clear" : "New Note"
@@ -468,6 +496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             item.title = viewingDeletedNote ? "Delete Note Now…" : "Delete Note"
             return library != nil && currentNoteID != nil && canSwitchNotes
         case #selector(undoSummarize): return canUndoSummary
+        case #selector(revertToGeneratedSummary): return canRevertToGenerated
         case #selector(copyMarkdown): return mode == .result && resultMarkdown != nil
         case #selector(copyContext): return mode == .result && !resultContext.isEmpty && operation != .format
         case #selector(restoreClipboard): return mode == .result && snapshot != nil && lastWrite == NSPasteboard.general.changeCount
@@ -532,7 +561,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         NSWorkspace.shared.open(URL(string: "https://github.com/niederme/note-ferry")!)
     }
     @objc func newTranscript() {
-        guard runner == nil, claudeRunner == nil, localTask == nil, interview == nil else { return }
+        // With notes kept, a summary keeps running for its own note while the editor moves on.
+        guard interview == nil, library != nil || !isRunningSummary else { return }
+        detachRunView()
         updatingText = true
         preview.textStorage?.setAttributedString(NSAttributedString(string: "", attributes: inputAttributes))
         preview.typingAttributes = inputAttributes
@@ -583,6 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
     func showInputControls() {
         mode = .input
+        showingQuestions = false
         clearRecovery()
         preview.setAccessibilityLabel("Transcript or text")
         (preview.enclosingScrollView as? EditorScrollView)?.showsEditingBackground = true
@@ -631,7 +663,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         commandBar.orientation = .horizontal
         commandBar.alignment = .centerY
         commandBar.spacing = 10
-        for view in [newButton, spacer, providerGroup, formatButton, primaryButton] {
+        noteActionButton.bezelStyle = .rounded
+        noteActionButton.target = self
+        noteActionButton.action = #selector(noteAction)
+        noteActionButton.isHidden = true
+        for view in [newButton, spacer, providerGroup, formatButton, noteActionButton, primaryButton] {
             commandBar.addArrangedSubview(view)
         }
         primaryButton.bezelStyle = .rounded
@@ -646,22 +682,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         ])
     }
     func refreshCommandBar() {
+        if showingQuestions { refreshQuestionsCommandBar(); return }
         let hasText = !preview.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         primaryButton.title = mode == .result ? copyButton.title : "Summarize & format"
         primaryButton.isEnabled = mode == .result || (mode == .input && summaryBlockReason == nil)
         primaryButton.toolTip = mode == .result ? "Copy the result (⌘Return)" : (summaryBlockReason ?? "Summarize with \(selectedProvider.displayName) (⌘Return)")
         window.defaultButtonCell = primaryButton.cell as? NSButtonCell
         formatButton.isHidden = false
-        formatButton.isEnabled = mode == .input && hasText
+        formatButton.isEnabled = mode == .input && hasText && !isRunningSummary
         newButton.isHidden = false
         newButton.isEnabled = library == nil ? mode != .processing && (hasText || !contextEditor.string.isEmpty) : canSwitchNotes
         providerPicker.isHidden = false; providerPicker.isEnabled = mode == .input
         if viewingDeletedNote { formatButton.isEnabled = false }
+        refreshNoteActionButton()
         refreshLibraryControls()
         providerInfoButton.isHidden = false; providerInfoButton.isEnabled = mode == .input
     }
     var summaryBlockReason: String? {
         if viewingDeletedNote { return "Recover this note to summarize it." }
+        if isRunningSummary { return "Another note is being summarized. Wait for it to finish." }
         do {
             try Transcript.validate(preview.string)
             try SummaryContext.validate(contextEditor.string)
@@ -673,12 +712,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return nil
     }
     func clearRecovery() {
-        retryButton.isHidden = true; recoverySettingsButton.isHidden = true
+        retryButton.isHidden = true; recoverySettingsButton.isHidden = true; otherProviderButton.isHidden = true
+        retryButton.title = "Retry"
         skipInterviewButton.isHidden = true
         skipInterviewButton.title = "Summarize now"
         continueWithoutQuestions = nil
     }
     @objc func primaryAction() {
+        if showingQuestions { questionsPrimaryAction(); return }
         if mode == .result { copySummary() } else { summarizeInput() }
     }
     @objc func skipInterview() {
@@ -686,10 +727,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         else if let continuation = continueWithoutQuestions { clearRecovery(); continuation() }
     }
     func refreshProviderControls() {
-        if mode == .input { showInputControls() }
+        if mode == .input && !showingQuestions { showInputControls() }
     }
     @objc func providerPickerChanged() {
-        guard mode == .input, SummaryProvider.allCases.indices.contains(providerPicker.indexOfSelectedItem) else { return }
+        guard mode == .input, !showingQuestions, SummaryProvider.allCases.indices.contains(providerPicker.indexOfSelectedItem) else { return }
         providerInfoPopover.close()
         selectedProvider = SummaryProvider.allCases[providerPicker.indexOfSelectedItem]
         showInputControls()
@@ -762,7 +803,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         return true
     }
     func processInput(_ action: Operation) {
-        guard runner == nil, claudeRunner == nil, localTask == nil, interview == nil, mode == .input, !viewingDeletedNote else { return }
+        let choice = resumeChoice
+        resumeChoice = nil
+        guard !showingQuestions, runner == nil, claudeRunner == nil, localTask == nil, interview == nil, mode == .input, !viewingDeletedNote else { return }
         operation = action
         let text = preview.string
         if action == .format {
@@ -805,22 +848,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
         let initialClipboard = ClipboardSnapshot(.general)
         let model = ProviderSettings.shared.codexModel
-        if let retry = clarificationRetry, retry.source == text, retry.context == context, retry.provider == selectedProvider {
+        var prepared: InterviewStart?
+        if choice == .skip || choice == .answers {
+            // From the Questions state: summarize now with no answers, or with the answers so far.
+            // Answers about a source edited since are only used after Carry On; Start Over asks again.
+            guard let start = prepareInterview() else { return }
+            if start.resuming != nil {
+                let answers = finishSavedInterview(skipping: choice == .skip, sourceRevisionID: start.sourceRevisionID)
+                beginSummary(action, text: text, context: context, clarifications: answers, interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+                return
+            }
+            prepared = start
+        }
+        if choice == nil, let retry = clarificationRetry, retry.source == text, retry.context == context, retry.provider == selectedProvider {
             beginSummary(action, text: text, context: context, clarifications: retry.answers, interviewUsage: retry.usage, initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
             return
         }
-        if ProviderSettings.shared.clarificationInterviewEnabled {
+        if ProviderSettings.shared.clarificationInterviewEnabled || choice != nil {
             let provider = selectedProvider
-            let sheet = InterviewWindow(source: text, context: context, provider: provider, model: model, apiKey: claudeKey, workspaceID: claudeWorkspaceID, resources: Bundle.main.resourceURL!)
+            // With history on, the interview is saved on the note as it goes, and an unfinished one picks up where it stopped (S14).
+            guard let saved = prepared ?? prepareInterview() else { return }
+            let sheet = InterviewWindow(source: text, context: context, provider: provider, model: model, apiKey: claudeKey, workspaceID: claudeWorkspaceID, resources: Bundle.main.resourceURL!,
+                                        resuming: saved.resuming, sourceRevisionID: saved.sourceRevisionID)
             interview = sheet
             mode = .processing; preview.isEditable = false; preview.allowsTranscriptPaste = false
             contextEditor.isEditable = false
             showProcessing(action, text: text)
+            if let noteID = saved.noteID {
+                sheet.onProgress = { [weak self] progress in self?.interviewAutosaver?.update(InterviewDraft(noteID: noteID, json: progress.json())) }
+            }
             sheet.onPresent = { [weak self] in self?.stopInterviewProgress() }
             sheet.onInitialFailure = { [weak self, weak sheet] error in
                 guard let self else { return }
                 let failedInterviewUsage = sheet?.usage ?? InterviewUsage()
                 self.interview = nil
+                self.endInterview(saved, progress: nil)
                 self.stopInterviewProgress()
                 self.showInputControls()
                 self.showError(error)
@@ -830,19 +892,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                     self?.beginSummary(action, text: text, context: context, clarifications: [], interviewUsage: failedInterviewUsage, initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
                 }
             }
-            sheet.onFinish = { [weak self] answers, usage in
+            sheet.onFinish = { [weak self, weak sheet] answers, usage in
                 guard let self else { return }
                 self.interview = nil
+                self.endInterview(saved, progress: sheet?.progress)
                 self.stopInterviewProgress()
                 self.clarificationRetry = (text, context, provider, answers, usage)
                 self.beginSummary(action, text: text, context: context, clarifications: answers, interviewUsage: usage, initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
             }
-            sheet.onCancel = { [weak self] in
+            sheet.onCancel = { [weak self, weak sheet] in
                 guard let self else { return }
                 self.interview = nil
+                self.endInterview(saved, progress: sheet?.progress)
                 self.stopInterviewProgress()
                 self.showInputControls()
-                self.detail.stringValue = "Cancelled. Your original text and clipboard are unchanged."
+                self.detail.stringValue = saved.noteID != nil && (sheet?.progress.hasQuestions ?? false)
+                    ? "Cancelled. Your answers are saved in this note’s Questions."
+                    : "Cancelled. Your original text and clipboard are unchanged."
+                self.refreshLibraryControls()
             }
             sheet.start(on: window)
             return
@@ -858,18 +925,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         skipInterviewButton.isHidden = true
     }
 
-    func showProcessing(_ action: Operation, text: String) {
+    func showProcessing(_ action: Operation, text: String, since: Date = Date()) {
         clearRecovery()
         providerInfoPopover.close(); providerInfoButton.isHidden = true
         window.makeFirstResponder(preview)
         contextSection.isHidden = true
-        started = Date()
+        started = since
         let words = text.split(whereSeparator: \.isWhitespace).count
         switch action {
         case .format: break
         case .local: detail.stringValue = "Summarizing on this Mac. Your clipboard will update when it’s ready."
         case .codex: detail.stringValue = "Summarizing with Codex. Your clipboard will update when it’s ready."
         case .claude: detail.stringValue = "Summarizing with Claude. Your clipboard will update when it’s ready."
+        }
+        if library != nil && action != .format {
+            detail.stringValue = detail.stringValue.replacingOccurrences(of: "Your clipboard will update when it’s ready.",
+                                                                         with: "You can open other notes meanwhile. It’s copied if this note is still open when it’s ready.")
         }
         if interview != nil { detail.stringValue = "Checking for questions with \(selectedProvider.displayName)…" }
         skipInterviewButton.isHidden = interview == nil
@@ -899,6 +970,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let token = UUID(); jobID = token
         mode = .processing; preview.isEditable = false; preview.allowsTranscriptPaste = false
         showProcessing(action, text: text)
+        run = SummaryRun(token: token, noteID: summaryTarget?.noteID, operation: action, date: summaryDate!, text: text,
+                         context: resultContext, snapshot: initialClipboard, started: started)
         if action == .local {
             if #available(macOS 26.0, *) {
                 localTask = Task { @MainActor [weak self] in
@@ -942,6 +1015,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         guard jobID == token else { return }
         timer?.invalidate(); timer = nil; runner = nil; claudeRunner = nil; localTask = nil; jobID = nil
         completedChunks = 0; totalChunks = 0
+        let finishedRun = run
+        run = nil
+        // The editor moved on to another note or state: save the result without touching it.
+        if mode != .processing, let finishedRun {
+            finishInBackground(finishedRun, result: result, usage: usage)
+            return
+        }
         spinner.stopAnimation(nil); spinner.isHidden = true; progress.isHidden = true
         cancelButton.isHidden = true
         switch result {
@@ -955,7 +1035,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             providerExplanation += "\n\n" + progress.stringValue + "\nElapsed time covers summary generation only. Token counts include reported interview usage."
             progress.isHidden = true
             copyWhenReady()
-            recordLibrarySummary(note, usage: interviewUsage.including(usage))
+            recordLibrarySummary(note, usage: interviewUsage.including(usage), run: finishedRun)
             NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.informationalRequest)
         case .failure(let error):
             summaryTarget = nil
@@ -990,6 +1070,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         } catch { showError(error) }
     }
     func displayRich(_ rendered: NSAttributedString) {
+        showingQuestions = false
         progress.isHidden = true
         providerInfoPopover.close(); providerInfoButton.isHidden = true
         providerAttribution.isHidden = false
@@ -1044,9 +1125,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     func showError(_ error: Error) {
         detail.stringValue = error.localizedDescription
         if mode == .input {
+            retryButton.title = "Retry"; otherProviderButton.isHidden = true
             retryButton.isHidden = preview.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             retryButton.action = operation == .format ? #selector(formatInput) : #selector(summarizeInput)
             recoverySettingsButton.isHidden = operation == .format
+            // An unavailable provider offers waiting (Try Again) or another provider.
+            if (error as? AppError)?.isUnavailable == true, operation != .format {
+                retryButton.title = "Try Again"
+                otherProviderButton.isHidden = false
+                recoverySettingsButton.isHidden = true
+            }
         }
         NSAccessibility.post(element: detail, notification: .announcementRequested,
             userInfo: [.announcement: error.localizedDescription, .priority: NSAccessibilityPriorityLevel.high.rawValue])
@@ -1148,6 +1236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     func applicationWillTerminate(_ notification: Notification) {
         interview?.stop(); runner?.cancel(); claudeRunner?.cancel(); localTask?.cancel()
         try? sourceAutosaver?.flush()
+        try? interviewAutosaver?.flush()
         leaveCurrentNote()
     }
 }

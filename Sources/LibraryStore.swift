@@ -85,6 +85,9 @@ struct SummaryResult {
     var model: String?
     var usageJSON: String?
     var startedFromRevision: UUID?
+    /// The source revision the summary was made from, when that's older than the note's source:
+    /// a held summary applied after the source changed. The note then shows it may be out of date.
+    var madeFromSourceRevision: UUID? = nil
 }
 
 /// Everything Undo Summarize needs to put a note back the way it was.
@@ -396,12 +399,13 @@ final class LibraryStore {
                 note.setValue(result.providerID, forKey: "providerID")
                 note.setValue(result.model, forKey: "model")
                 note.setValue(result.usageJSON, forKey: "usageJSON")
-                note.setValue(note.value(forKey: "sourceRevisionID"), forKey: "summarySourceRevisionID")
+                note.setValue(result.madeFromSourceRevision ?? note.value(forKey: "sourceRevisionID"), forKey: "summarySourceRevisionID")
                 note.setValue(LibraryNote.Status.summarized.rawValue, forKey: "status")
                 if !keepSourceText, let active = try self.activeSourceObject(for: noteID) {
                     active.setValue(now, forKey: "discardedAt")
                     discarded = active.value(forKey: "sourceID") as? UUID
                     note.setValue(false, forKey: "hasSource")
+                    self.removeInterviewExcerpts(note)
                 }
                 self.bumpRevision(note, now: now)
                 try self.save()
@@ -428,6 +432,7 @@ final class LibraryStore {
             if !keepSourceText {
                 active.setValue(now, forKey: "discardedAt")
                 note.setValue(false, forKey: "hasSource")
+                self.removeInterviewExcerpts(note)
             }
             self.bumpRevision(note, now: now)
             return note
@@ -459,6 +464,8 @@ final class LibraryStore {
                 record.setValue(nil, forKey: "discardedAt")
                 note.setValue(true, forKey: "hasSource")
             }
+            // Quotes only come back with their source. A source purged since stays gone, and so do they.
+            if try self.activeSourceObject(for: previous.id) == nil { self.removeInterviewExcerpts(note) }
             self.bumpRevision(note, now: now)
             return note
         }
@@ -747,6 +754,14 @@ final class LibraryStore {
     private func save() throws {
         guard context.hasChanges else { return }
         try context.save()
+    }
+
+    /// The interview's questions can quote the source. When the source is discarded, the quotes
+    /// go with it, in the same save, whether the interview is unfinished or a finished record.
+    private func removeInterviewExcerpts(_ note: NSManagedObject) {
+        guard let progress = InterviewProgress.decode(note.value(forKey: "interviewJSON") as? String) else { return }
+        let stripped = progress.withoutExcerpts()
+        if stripped != progress { note.setValue(stripped.json(), forKey: "interviewJSON") }
     }
 
     private func check(_ note: NSManagedObject, _ expected: UUID?) throws {
