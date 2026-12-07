@@ -10,6 +10,7 @@ extension CoreTests {
         try testLibrarySourcesStayInDeviceStore()
         try testLibrarySectionsSearchAndFolders()
         try testLibraryRecentlyDeletedAndPurges()
+        try testLibraryReviewFixes()
         try testAutosave()
         try testSummaryMarkdownParity(root: root)
         try testNoteCopy(root: root)
@@ -95,7 +96,7 @@ extension CoreTests {
         let markdown = SummaryMarkdown.markdown(summary, date: date, timeZone: TimeZone(identifier: "UTC")!)
         var note = try store.createNote()
         note = try store.saveSource(note.id, text: "Source text", context: "")
-        note = try store.setMeetingDate(note.id, date: date, source: "summary-start", timeZone: TimeZone(identifier: "UTC")!)
+        note = try store.setMeetingDateIfAbsent(note.id, date: date, source: "summary-start", timeZone: TimeZone(identifier: "UTC")!)
         let started = note.revisionID
         note = try store.saveBody(note.id, markdown: "typed while it ran")
         do {
@@ -235,6 +236,59 @@ extension CoreTests {
         _ = try store.createFolder(named: "Gone")
         check(try store.deleteAllHistory() == 1 && (try store.notes(in: .all)).isEmpty && (try store.folders()).isEmpty, "Delete All History left data")
         check(try store.sourceRecords(for: note.id).isEmpty, "Delete All History left source records")
+    }
+
+    // PR 43 review: source recovery, Undo Summarize after a source change, and imported dates.
+    static func testLibraryReviewFixes() throws {
+        let store = try LibraryStore(directory: nil)
+        func activeSources(_ id: UUID) throws -> [LibrarySource] { try store.sourceRecords(for: id).filter { $0.discardedAt == nil && $0.purgedAt == nil } }
+
+        // Recovering A after B was pasted and summarized keeps B in Recently Deleted and marks B's summary out of date.
+        var note = try store.createNote()
+        note = try store.saveSource(note.id, text: "Transcript A", context: "")
+        try store.applySummary(note.id, SummaryResult(summaryJSON: "{}", markdown: "# A\n", providerID: ProviderID.claude), keepSourceText: false)
+        let sourceA = try store.discardedSources().first { $0.text == "Transcript A" }!
+        note = try store.saveSource(note.id, text: "Transcript B", context: "")
+        try store.applySummary(note.id, SummaryResult(summaryJSON: "{}", markdown: "# B\n", providerID: ProviderID.claude), keepSourceText: true)
+        check(!(try store.note(note.id)).summaryMayBeOutOfDate, "Fresh summary of B marked out of date")
+        _ = try store.recoverSource(sourceA.sourceID)
+        note = try store.note(note.id)
+        check(try store.source(for: note.id)?.text == "Transcript A" && (try activeSources(note.id)).count == 1, "Recovery left more or less than one active source")
+        check(try store.discardedSources().map(\.text) == ["Transcript B"], "Recovering A permanently removed the newer source B")
+        check(note.summaryMayBeOutOfDate && note.sourceRevisionID == sourceA.sourceRevisionID, "Summary of B not marked out of date after recovering A")
+        let sourceB = try store.discardedSources()[0]
+        _ = try store.recoverSource(sourceB.sourceID)
+        note = try store.note(note.id)
+        check(try store.source(for: note.id)?.text == "Transcript B" && !note.summaryMayBeOutOfDate, "Recovering B back did not make its summary current again")
+        check(try store.discardedSources().map(\.text) == ["Transcript A"], "Swapping sources back lost A")
+
+        // Undo Summarize after a new source is pasted is refused and changes nothing.
+        var other = try store.createNote()
+        other = try store.saveSource(other.id, text: "Original A", context: "")
+        let undo = try store.applySummary(other.id, SummaryResult(summaryJSON: "{}", markdown: "# Summary\n", providerID: ProviderID.claude), keepSourceText: false)
+        other = try store.saveSource(other.id, text: "Pasted B", context: "")
+        do { _ = try store.undoSummary(undo); fatalError("Undo Summarize ran after the source changed") }
+        catch let error as LibraryError { check(error == .sourceChangedSinceSummary, "Stale undo gave the wrong error") }
+        check(try store.note(other.id) == other, "A refused undo changed the note")
+        check(try activeSources(other.id).map(\.text) == ["Pasted B"] && (try store.source(for: other.id))?.text == "Pasted B", "Refused undo left two active sources")
+        check(try store.notes(in: .all, matching: "Pasted B", includeSource: true).map(\.id) == [other.id]
+              && (try store.notes(in: .all, matching: "Original A", includeSource: true)).isEmpty, "Search and source lookup disagree after undo")
+
+        // An imported date survives summarizing, and summarizing again, unchanged.
+        let utc = TimeZone(identifier: "UTC")!, tokyo = TimeZone(identifier: "Asia/Tokyo")!
+        let recorded = Date(timeIntervalSince1970: 1_796_000_000)
+        var imported = try store.createNote()
+        imported = try store.setMeetingDate(imported.id, date: recorded, source: "recording", timeZone: tokyo)
+        for start in [recorded.addingTimeInterval(86_400), recorded.addingTimeInterval(3 * 86_400)] {
+            imported = try store.setMeetingDateIfAbsent(imported.id, date: start, source: "summary-start", timeZone: utc)
+            check(imported.meetingDate == recorded && imported.meetingDateSource == "recording" && imported.meetingTimeZone == tokyo.identifier,
+                  "Starting a summary overwrote the imported date")
+        }
+        check(try store.notes(in: .all).first { $0.id == imported.id }?.date == recorded, "Sort date moved off the imported date")
+        var fresh = try store.createNote()
+        fresh = try store.setMeetingDateIfAbsent(fresh.id, date: recorded, source: "summary-start", timeZone: utc)
+        fresh = try store.setMeetingDateIfAbsent(fresh.id, date: recorded.addingTimeInterval(86_400), source: "summary-start", timeZone: utc)
+        check(fresh.meetingDate == recorded && fresh.meetingDateSource == "summary-start", "Summarize again changed the first summary's date")
     }
 
     static func testAutosave() throws {

@@ -89,6 +89,8 @@ struct SummaryResult {
 struct SummaryUndo: Equatable {
     var previous: LibraryNote
     var discardedSourceID: UUID?
+    /// The note's source revision right after the summary. A later source edit makes the undo stale.
+    var sourceRevisionAfter: UUID?
 }
 
 enum LibraryError: LocalizedError, Equatable {
@@ -99,6 +101,7 @@ enum LibraryError: LocalizedError, Equatable {
     case sourceNoLongerKept
     case nothingToFormat
     case tooLarge
+    case sourceChangedSinceSummary
 
     var errorDescription: String? {
         switch self {
@@ -109,6 +112,7 @@ enum LibraryError: LocalizedError, Equatable {
         case .sourceNoLongerKept: return "Source no longer kept. Paste a new source to summarize again."
         case .nothingToFormat: return "There’s no source to format."
         case .tooLarge: return "This text is larger than 400 KB. Nothing was saved."
+        case .sourceChangedSinceSummary: return "The source changed after that summary, so it can’t be undone. Nothing was changed."
         }
     }
 }
@@ -339,7 +343,24 @@ final class LibraryStore {
         }
     }
 
-    /// Fixes the note's date the first time a summary starts, unless an import already set it.
+    /// Fixes the note's date when a summary starts. It sets the date only when the note has none,
+    /// so an imported date or one set by an earlier summary is never overwritten.
+    @discardableResult
+    func setMeetingDateIfAbsent(_ noteID: UUID, date: Date, source: String, timeZone: TimeZone = .current, now: Date = Date()) throws -> LibraryNote {
+        try write {
+            let note = try self.fetchNote(noteID)
+            guard note.value(forKey: "meetingDate") == nil else { return note }
+            note.setValue(date, forKey: "meetingDate")
+            note.setValue(source, forKey: "meetingDateSource")
+            note.setValue(timeZone.identifier, forKey: "meetingTimeZone")
+            note.setValue(date, forKey: "sortDate")
+            self.bumpRevision(note, now: now)
+            return note
+        }
+    }
+
+    /// Sets the note's date on purpose: an import's recording or calendar start, or a correction.
+    /// Summarizing never calls this; it uses `setMeetingDateIfAbsent`.
     @discardableResult
     func setMeetingDate(_ noteID: UUID, date: Date, source: String, timeZone: TimeZone = .current, now: Date = Date()) throws -> LibraryNote {
         try write {
@@ -381,7 +402,8 @@ final class LibraryStore {
                 self.bumpRevision(note, now: now)
                 try self.save()
             } catch { self.context.rollback(); throw error }
-            return SummaryUndo(previous: previous, discardedSourceID: discarded)
+            return SummaryUndo(previous: previous, discardedSourceID: discarded,
+                               sourceRevisionAfter: note.value(forKey: "sourceRevisionID") as? UUID)
         }
     }
 
@@ -412,6 +434,9 @@ final class LibraryStore {
     func undoSummary(_ undo: SummaryUndo, now: Date = Date()) throws -> LibraryNote {
         try write {
             let note = try self.fetchNote(undo.previous.id)
+            // A source pasted or edited after the summary would be overwritten or doubled by the
+            // undo, so the undo is refused instead. Nothing changes.
+            guard note.value(forKey: "sourceRevisionID") as? UUID == undo.sourceRevisionAfter else { throw LibraryError.sourceChangedSinceSummary }
             let previous = undo.previous
             note.setValue(previous.summaryJSON, forKey: "summaryJSON")
             note.setValue(previous.generatedMarkdown, forKey: "generatedMarkdown")
@@ -423,7 +448,7 @@ final class LibraryStore {
             note.setValue(previous.interviewJSON, forKey: "interviewJSON")
             note.setValue(previous.status.rawValue, forKey: "status")
             if let id = undo.discardedSourceID, let record = try self.sourceObject(id),
-               record.value(forKey: "purgedAt") == nil {
+               record.value(forKey: "purgedAt") == nil, try self.activeSourceObject(for: previous.id) == nil {
                 record.setValue(nil, forKey: "discardedAt")
                 note.setValue(true, forKey: "hasSource")
             }
@@ -530,6 +555,9 @@ final class LibraryStore {
 
     /// Recovers a discarded source onto its note. It comes back as a new source with a new id,
     /// so an earlier purge or a pending discard for the old id never removes it. It stays on this Mac.
+    /// A source the note holds now is never lost: it moves to Recently Deleted in its place, and the
+    /// note's source revision follows the recovered text, so a summary made from the other source
+    /// shows as possibly out of date.
     @discardableResult
     func recoverSource(_ sourceID: UUID, now: Date = Date()) throws -> LibrarySource {
         try perform {
@@ -537,11 +565,13 @@ final class LibraryStore {
                   old.value(forKey: "discardedAt") != nil, let noteID = old.value(forKey: "noteID") as? UUID else { throw LibraryError.sourceNotFound }
             do {
                 let note = try self.fetchNote(noteID)
-                if let current = try self.activeSourceObject(for: noteID) { self.context.delete(current) }
+                if let current = try self.activeSourceObject(for: noteID) { current.setValue(now, forKey: "discardedAt") }
                 let restored = self.insertSource(noteID: noteID, now: now)
+                let revision = old.value(forKey: "sourceRevisionID") as? UUID ?? UUID()
                 restored.setValue(old.value(forKey: "sourceText"), forKey: "sourceText")
-                restored.setValue(old.value(forKey: "sourceRevisionID"), forKey: "sourceRevisionID")
+                restored.setValue(revision, forKey: "sourceRevisionID")
                 self.context.delete(old)
+                note.setValue(revision, forKey: "sourceRevisionID")
                 note.setValue(true, forKey: "hasSource")
                 self.bumpRevision(note, now: now)
                 try self.save()
