@@ -117,6 +117,7 @@ extension AppDelegate {
             currentNoteID = nil; clearNoteEditor(); return
         }
         let source = (try? store.source(for: id)) ?? nil
+        detachRunView()
         showingQuestions = false
         detailsPopover.close()
         viewingDeletedNote = note.deletedAt != nil
@@ -124,6 +125,12 @@ extension AppDelegate {
         clarificationRetry = nil
         let interview = InterviewProgress.decode(note.interviewJSON).flatMap { $0.hasContent ? $0 : nil }
         let hasBody = !note.bodyMarkdown.isEmpty
+        // The note being summarized shows its progress, with Cancel, until another state is chosen.
+        if requested == nil, let run, run.noteID == id, isRunningSummary {
+            showRunningState(note, source: source)
+            refreshLibraryControls()
+            return
+        }
         let state: NoteState
         switch requested {
         case .summary? where hasBody: state = .summary
@@ -138,6 +145,15 @@ extension AppDelegate {
         case .summary: showLibraryResult(note, source: source)
         case .questions: showQuestions(note, interview!)
         case .source: showSourceState(note, source: source)
+        }
+        if heldSummaries[id] != nil && !viewingDeletedNote {
+            detail.stringValue = "A summary finished after you changed this note, so it wasn’t applied. Choose Review Held Summary to use it or discard it."
+        }
+        if let failure = failedRuns.removeValue(forKey: id) {
+            let shown = operation
+            operation = failure.operation
+            showError(failure.error)
+            operation = shown
         }
         refreshLibraryControls()
     }
@@ -229,12 +245,12 @@ extension AppDelegate {
         let waiting = interview.map { $0.awaitingResponse && $0.pending.isEmpty } ?? false
         primaryButton.title = !unfinished ? "Summarize Again" : (waiting ? "Retry Questions" : "Continue Interview")
         primaryButton.toolTip = waiting ? "Ask for questions again. Nothing was resent automatically." : nil
-        primaryButton.isEnabled = !viewingDeletedNote && canSwitchNotes && (unfinished || openedNote?.hasSource == true)
+        primaryButton.isEnabled = !viewingDeletedNote && canSwitchNotes && !isRunningSummary && (unfinished || openedNote?.hasSource == true)
         window.defaultButtonCell = primaryButton.cell as? NSButtonCell
         noteActionButton.isHidden = !unfinished
         noteActionButton.title = interview?.hasAnswers == true ? "Summarize With These Answers" : "Skip Questions"
         noteActionButton.toolTip = interview?.hasAnswers == true ? "Summarize now with the answers so far." : "Summarize now with no answers."
-        noteActionButton.isEnabled = !viewingDeletedNote && canSwitchNotes
+        noteActionButton.isEnabled = !viewingDeletedNote && canSwitchNotes && !isRunningSummary
         formatButton.isHidden = true
         providerPicker.isHidden = false; providerPicker.isEnabled = false
         providerPicker.selectItem(withTag: SummaryProvider.allCases.firstIndex(of: selectedProvider) ?? 0)
@@ -262,6 +278,13 @@ extension AppDelegate {
     // MARK: Summarize Again (S13, S50)
 
     func refreshNoteActionButton() {
+        if library != nil, mode != .processing, !viewingDeletedNote, let id = currentNoteID, heldSummaries[id] != nil {
+            noteActionButton.isHidden = false
+            noteActionButton.title = "Review Held Summary…"
+            noteActionButton.toolTip = "A summary finished after this note changed. Use it or discard it."
+            noteActionButton.isEnabled = canSwitchNotes
+            return
+        }
         guard library != nil, mode == .result, !viewingDeletedNote, let note = openedNote,
               note.kind == .summary, note.summaryJSON != nil else { noteActionButton.isHidden = true; return }
         noteActionButton.isHidden = false
@@ -269,10 +292,11 @@ extension AppDelegate {
         noteActionButton.toolTip = note.hasSource
             ? "Summarize this note’s source again. The new summary replaces this one."
             : "Source no longer kept. Paste a new source to summarize again."
-        noteActionButton.isEnabled = canSwitchNotes
+        noteActionButton.isEnabled = canSwitchNotes && !isRunningSummary
     }
 
     @objc func noteAction() {
+        if !showingQuestions, let id = currentNoteID, heldSummaries[id] != nil { reviewHeldSummary(); return }
         if showingQuestions { runFromQuestions(openInterview?.hasAnswers == true ? .answers : .skip) }
         else { summarizeAgain() }
     }
@@ -280,7 +304,7 @@ extension AppDelegate {
     /// Summarizes the note's kept source again into the same note. Edits made to the summary
     /// are only replaced after the warning (S50); Undo Summarize still brings them back.
     @objc func summarizeAgain() {
-        guard library != nil, let id = currentNoteID, canSwitchNotes, !viewingDeletedNote, flushNote(),
+        guard library != nil, let id = currentNoteID, canSwitchNotes, !isRunningSummary, !viewingDeletedNote, flushNote(),
               let note = openedNote else { return }
         guard note.hasSource else { pasteNewSource(); return }
         let run = { [weak self] in

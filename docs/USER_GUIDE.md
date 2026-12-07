@@ -73,6 +73,8 @@ With notes kept, the window has three columns: folders, a list of notes, and the
 - Interview answers save as you type. If you cancel, close the window or quit, the note opens in **Questions** with **Continue Interview**, and **Skip Questions** or **Summarize With These Answers**. If Note Ferry stopped while waiting for questions, it shows **Retry Questions** and never resends on its own. If you edited the source since the questions, you can carry on or start over.
 - **Summarize Again** replaces a note’s summary using its kept source. If you edited the summary, Note Ferry asks first. When the source wasn’t kept, the button reads **Paste New Source**.
 - **Edit > Undo Summarize** puts back the note as it was before its last summary, until you open another note. **Edit > Revert to Generated Summary** undoes your edits to a summary.
+- While a summary runs you can open other notes. It finishes for its own note and is copied only if that note is still open. If you changed the note while it ran, the summary is held instead of replacing your changes: open the note and choose **Review Held Summary…** to use it or discard it.
+- When a summarizer can’t be reached, is busy or is out of usage, the note offers **Try Again** and **Choose Another Provider**.
 - **Details** shows the note’s date and where it came from, the summarizer, model, tokens, time and any Apple Notes export.
 - Deleted notes, and sources that aren’t kept, wait in **Recently Deleted** for 30 days. Control-click to recover them or delete them now.
 - **⌃⌘S** shows or hides the sidebar.

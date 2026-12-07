@@ -101,7 +101,7 @@ enum LocalSummarizer {
     static let chunkCharacters = 4_000
 
     static func run(_ source: String, context: String = "", clarifications: [Clarification] = [], onUsage: @MainActor (TokenUsage) -> Void = { _ in }, progress: @MainActor @escaping (Int, Int) -> Void = { _, _ in }) async throws -> Summary {
-        if let message = LocalModelAvailability.message { throw AppError.message(message) }
+        if let message = LocalModelAvailability.message { throw AppError.unavailable(message) }
         try Transcript.validate(source)
         try SummaryContext.validate(context)
         try InterviewSession.validateAnswers(clarifications, provider: .apple)
@@ -140,7 +140,7 @@ enum LocalSummarizer {
     }
 
     static func interview(_ source: String, context: String, history: [Clarification], onUsage: @MainActor (TokenUsage) -> Void = { _ in }) async throws -> InterviewBatch {
-        if let message = LocalModelAvailability.message { throw AppError.message(message) }
+        if let message = LocalModelAvailability.message { throw AppError.unavailable(message) }
         try Transcript.validate(source)
         try SummaryContext.validate(context)
         try InterviewSession.validateAnswers(history, provider: .apple)

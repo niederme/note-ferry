@@ -84,8 +84,8 @@ struct CodexDiscovery {
             return CodexInstallation(executable: candidate, environment: childEnvironment)
         }
         if missingNode {
-            throw AppError.message("Codex CLI was found, but its Node.js runtime wasn't found. Repair the Node.js installation used by npm, then try again.")
+            throw AppError.unavailable("Codex CLI was found, but its Node.js runtime wasn't found. Repair the Node.js installation used by npm, then try again.")
         }
-        throw AppError.message("Codex CLI wasn't found. Install Codex CLI and run ‘codex login’ once in Terminal, then try again.")
+        throw AppError.unavailable("Codex CLI wasn't found. Install Codex CLI and run ‘codex login’ once in Terminal, then try again.")
     }
 }

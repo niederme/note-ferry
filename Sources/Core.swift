@@ -26,7 +26,15 @@ struct Summary: Codable {
 
 enum AppError: LocalizedError {
     case message(String)
-    var errorDescription: String? { if case .message(let value) = self { return value }; return nil }
+    /// The provider can't be reached or won't take requests right now: offline, overloaded,
+    /// rate limited, out of usage, or not installed. The note offers another provider or waiting.
+    case unavailable(String)
+    var errorDescription: String? {
+        switch self {
+        case .message(let value), .unavailable(let value): return value
+        }
+    }
+    var isUnavailable: Bool { if case .unavailable = self { return true }; return false }
 }
 
 enum Transcript {
@@ -398,7 +406,7 @@ final class CodexRunner: @unchecked Sendable {
         process = task
         do { try task.run() } catch {
             process = nil; lock.unlock()
-            throw AppError.message("Codex couldn't start. Check that Codex CLI runs in Terminal, then retry.")
+            throw AppError.unavailable("Codex couldn't start. Check that Codex CLI runs in Terminal, then retry.")
         }
         lock.unlock()
         let usageReader = CodexUsageReader()
@@ -437,20 +445,20 @@ final class CodexRunner: @unchecked Sendable {
         eventDrain.wait()
         lock.lock(); let wasCancelled = cancelled; let expired = timedOut; lock.unlock()
         if wasCancelled { throw CancellationError() }
-        if expired { throw AppError.message("Codex took longer than 10 minutes. Your clipboard is unchanged. Check your connection and try again.") }
+        if expired { throw AppError.unavailable("Codex took longer than 10 minutes. Your clipboard is unchanged. Check your connection and try again.") }
         guard task.terminationStatus == 0 else {
             let detail = (String(decoding: diagnostic, as: UTF8.self) + "\n" + (usageReader.failureMessage ?? "")).lowercased()
             if detail.contains("401") || detail.contains("not logged") || detail.contains("authentication") {
                 throw AppError.message("Codex needs you to sign in again. Run ‘codex login’ in Terminal, then retry. Your transcript is still available here.")
             }
             if detail.contains("usage limit") || detail.contains("rate limit") || detail.contains("quota") {
-                throw AppError.message("Your Codex account reached a usage limit. Wait for it to reset, then retry. Your clipboard is unchanged.")
+                throw AppError.unavailable("Your Codex account reached a usage limit. Wait for it to reset, then retry. Your clipboard is unchanged.")
             }
             if detail.contains("model_not_found") || detail.contains("model_access_denied") ||
                 (detail.contains("model") && (detail.contains("not supported") || detail.contains("not available") || detail.contains("does not exist") || detail.contains("do not have access"))) {
                 throw AppError.message("The Codex model isn't available to your signed-in account. In Note Ferry Settings, enter a model ID your account can use, or clear the model field to let Codex choose its default. Your transcript and clipboard are unchanged.")
             }
-            throw AppError.message("Codex couldn't complete the summary. Check your internet connection and Codex login, then retry. Your clipboard is unchanged.")
+            throw AppError.unavailable("Codex couldn't complete the summary. Check your internet connection and Codex login, then retry. Your clipboard is unchanged.")
         }
         guard let data = try? Data(contentsOf: output), data.count <= 2_000_000 else {
             throw AppError.message("Codex didn't return a complete, readable summary. Your clipboard is unchanged. Try again.")

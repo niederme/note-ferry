@@ -28,6 +28,7 @@
 		A937BBF1071EB78DEEC083D7 /* Interview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EC8E0E24899E44B72AB3DC5 /* Interview.swift */; };
 		B1458ADBF253659A9F2F9B0A /* ProviderSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6538C6A5ACE578ADF38555E2 /* ProviderSettings.swift */; };
 		B2BABFAC3992A84FC7681E71 /* Core.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99AEB9F31C0DB7834DF5EEDB /* Core.swift */; };
+		B4762DEF84580B9DDC8DFA58 /* AppSummaryRuns.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CFF84A3C4A2BE455C77D205 /* AppSummaryRuns.swift */; };
 		BB7665FCF77647BAF45EEA75 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CB95A0AFA2462E178E3ECD02 /* Sparkle.framework */; };
 		BD377A239D9DF28C02CCFF2D /* SummaryPrompt.txt in Resources */ = {isa = PBXBuildFile; fileRef = 7E28FFB786781A82528C4282 /* SummaryPrompt.txt */; };
 		C67DB0FE82027F0FBF2676B1 /* HistorySettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 119286DBBE1BCF29EBC05841 /* HistorySettings.swift */; };
@@ -78,6 +79,7 @@
 		56E38C66DFF30E256F86AA9A /* 1.2.1.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = 1.2.1.md; sourceTree = "<group>"; };
 		5C3A95E6E8D554E0A3DD1904 /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
 		5CB57D38CDA542438B919FA0 /* HistoryChoiceWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryChoiceWindow.swift; sourceTree = "<group>"; };
+		5CFF84A3C4A2BE455C77D205 /* AppSummaryRuns.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSummaryRuns.swift; sourceTree = "<group>"; };
 		5F273306BBD44099826F60AA /* AppIcon.svg */ = {isa = PBXFileReference; path = AppIcon.svg; sourceTree = "<group>"; };
 		5F73106FF5C8B2C7A625FAB3 /* format-fixture.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "format-fixture.md"; sourceTree = "<group>"; };
 		6538C6A5ACE578ADF38555E2 /* ProviderSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderSettings.swift; sourceTree = "<group>"; };
@@ -235,6 +237,7 @@
 			children = (
 				DBB9A7204B89B33AA8BC096A /* AppLibrary.swift */,
 				6C636B5F6CD09CE2F08BB8A4 /* AppNoteStates.swift */,
+				5CFF84A3C4A2BE455C77D205 /* AppSummaryRuns.swift */,
 				D92891458F4A0144A3C319F0 /* Autosave.swift */,
 				20E40BB7A0D2892512DC8219 /* ClaudeRunner.swift */,
 				E1DB0A2634A266C41CB046B0 /* CodexDiscovery.swift */,
@@ -405,6 +408,7 @@
 			files = (
 				7D59678244765DA1EB6CCDE4 /* AppLibrary.swift in Sources */,
 				50CFFEB2D13C19EB86210C37 /* AppNoteStates.swift in Sources */,
+				B4762DEF84580B9DDC8DFA58 /* AppSummaryRuns.swift in Sources */,
 				A82FC670A4222811DFD39F7D /* Autosave.swift in Sources */,
 				339A3E0CBAB37A38BC707F59 /* ClaudeRunner.swift in Sources */,
 				5C75E821244935D4D1E4D7F7 /* CodexDiscovery.swift in Sources */,

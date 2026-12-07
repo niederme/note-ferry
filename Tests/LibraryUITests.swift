@@ -23,6 +23,24 @@ func show(_ state: NoteState, in app: AppDelegate) {
     app.noteViewPicker.selectedSegment = index
     app.showNoteView(app.noteViewPicker)
 }
+/// Starts a summary run on a note the way beginSummary does, with a stand-in task instead of a provider.
+func startRun(_ app: AppDelegate, on id: UUID) -> UUID {
+    app.library!.open(id)
+    _ = app.flushNote()
+    app.loadOpenNote(state: .source)
+    app.operation = .codex
+    app.raw = app.preview.string
+    app.summaryDate = Date()
+    app.prepareLibrarySummary(date: app.summaryDate!)
+    let token = UUID()
+    app.jobID = token
+    app.mode = .processing
+    app.showProcessing(.codex, text: app.raw!)
+    app.run = SummaryRun(token: token, noteID: app.summaryTarget?.noteID, operation: .codex, date: app.summaryDate!, text: app.raw!,
+                         context: "", snapshot: ClipboardSnapshot(.general), started: Date())
+    app.localTask = Task { try? await Task.sleep(nanoseconds: 600_000_000_000) }
+    return token
+}
 /// Types into the editor the way a person does, so textDidChange runs.
 func type(_ text: String, into view: NSTextView) {
     view.window?.makeFirstResponder(view)
@@ -147,12 +165,12 @@ app.newNote()
 app.library!.open(secondID)
 verify(try store.notes(in: .all).count == 3, "An empty note was left behind after switching")
 
-// Notes can't change while a summary runs.
-app.mode = .processing
-verify(!app.library!.canSwitchNotes(), "The list allows switching notes during a summary")
+// Notes can't change while an interview sheet is asking. (A running summary doesn't block; see below.)
+app.interview = InterviewWindow(source: "x", context: "", provider: .codex, model: nil, apiKey: nil, workspaceID: nil, resources: URL(fileURLWithPath: "Resources"))
+verify(!app.library!.canSwitchNotes(), "The list allows switching notes during an interview")
 app.library!.list.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-verify(app.currentNoteID == secondID, "Selecting a row switched notes during a summary")
-app.mode = .result
+verify(app.currentNoteID == secondID, "Selecting a row switched notes during an interview")
+app.interview = nil
 
 // Folders: new notes go in the selected folder, and moving a note changes its folder.
 let folder = try store.createFolder(named: "Projects")
@@ -449,9 +467,78 @@ type("A new source for the same note.", into: app.preview)
 try app.sourceAutosaver?.flush()
 verify(try store.source(for: askedID)?.text == "A new source for the same note." && store.note(askedID).summaryMayBeOutOfDate, "The new source wasn't saved on the note")
 
+// A summary keeps running when another note is opened, and finishes for its own note (S14).
+app.library!.sidebar.select(.all)
+app.newNote()
+type("Background run source. Priya will book the venue; Sam owns the budget review before Thursday’s offsite planning call.", into: app.preview)
+let runID = app.currentNoteID!
+let clipboardBefore = NSPasteboard.general.changeCount
+var token = startRun(app, on: runID)
+verify(app.isRunningSummary && app.mode == .processing && app.library!.canSwitchNotes(), "Notes can't be switched while a summary runs")
+app.library!.open(firstID)
+verify(app.currentNoteID == firstID && app.mode != .processing && app.isRunningSummary, "Opening another note stopped or kept showing the run")
+verify(app.spinner.isHidden && app.cancelButton.isHidden, "The other note shows the run's progress")
+verify(app.summaryBlockReason?.contains("Another note is being summarized") == true, "Another summary could start during a run")
+app.library!.open(runID)
+verify(app.mode == .processing && !app.cancelButton.isHidden && app.preview.string.hasPrefix("Background run"), "Going back doesn't show the run's progress")
+try capture(app.window, "library-running")
+app.library!.open(firstID)
+app.finish(token, result: .success(summary), usage: TokenUsage(input: 7, output: 3))
+app.localTask?.cancel(); app.localTask = nil
+verify(try store.note(runID).summaryJSON != nil && store.note(runID).bodyMarkdown.contains("Launch planning"), "A run that finished in the background wasn't saved on its note")
+verify(app.currentNoteID == firstID && app.mode == .result && app.detail.stringValue.contains("is summarized"), "Finishing in the background changed the open note or said nothing")
+verify(NSPasteboard.general.changeCount == clipboardBefore, "A background summary wrote the clipboard")
+verify(!app.isRunningSummary && app.run == nil, "The run didn't end")
+
+// A move doesn't hold the result; a source edit does, and the held summary is offered, never applied over the edit.
+token = startRun(app, on: runID)
+app.library!.open(firstID)
+try store.moveNote(runID, to: folder.id)
+app.finish(token, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(app.heldSummaries[runID] == nil, "Moving the note held its summary")
+let beforeEdit = try store.note(runID).bodyMarkdown
+try store.saveBody(runID, markdown: beforeEdit + "\n\nHand edit")
+token = startRun(app, on: runID)
+app.library!.open(firstID)
+try store.saveSource(runID, text: "Background run source, corrected while it ran. Priya books the venue; Sam owns the budget review before the call.", context: "")
+app.finish(token, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(app.heldSummaries[runID] != nil && app.detail.stringValue.contains("held"), "A result for a changed note wasn't held")
+verify(try store.note(runID).bodyMarkdown.hasSuffix("Hand edit"), "A held summary was applied over edits")
+app.library!.open(runID)
+verify(!app.noteActionButton.isHidden && app.noteActionButton.title == "Review Held Summary…", "The held summary isn't offered")
+app.askAboutHeldSummary = { .cancel }
+app.noteAction()
+verify(app.heldSummaries[runID] != nil, "Cancel dropped the held summary")
+app.askAboutHeldSummary = { .use }
+app.noteAction()
+let usedHeld = try store.note(runID)
+verify(app.heldSummaries[runID] == nil && !usedHeld.bodyMarkdown.hasSuffix("Hand edit") && usedHeld.summaryMayBeOutOfDate, "Using the held summary didn't apply it as out of date")
+verify(try store.source(for: runID)?.text?.contains("corrected while it ran") == true, "Using the held summary lost the edited source")
+verify(app.validateMenuItem(undoItem), "Undo Summarize can't bring back the summary the held one replaced")
+
+// A run that fails while another note is open says so there, and on its note offers waiting or another provider.
+app.loadOpenNote(state: .source)
+token = startRun(app, on: runID)
+app.library!.open(firstID)
+app.finish(token, result: .failure(AppError.unavailable("Claude is unavailable right now. Wait a little and try again.")), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(app.detail.stringValue.contains("couldn’t be summarized") && app.currentNoteID == firstID, "A background failure wasn't reported")
+app.library!.open(runID)
+app.loadOpenNote(state: .source)
+verify(app.failedRuns[runID] == nil, "The failure stayed pending after it was shown")
+app.failedRuns[runID] = FailedRun(error: AppError.unavailable("Claude is unavailable right now."), operation: .claude)
+app.loadOpenNote(state: .source)
+verify(app.detail.stringValue.contains("unavailable") && !app.otherProviderButton.isHidden && app.retryButton.title == "Try Again" && app.recoverySettingsButton.isHidden,
+       "An unavailable provider doesn't offer Try Again and Choose Another Provider")
+app.showError(AppError.message("Claude returned 401."))
+verify(app.otherProviderButton.isHidden && app.retryButton.title == "Retry", "Another provider is offered for an error that isn't about availability")
+app.clearRecovery()
+
 // Turning history off returns to the single 2.1 window and keeps the library on disk.
 let keptCount = try store.notes(in: .all).count
-verify(keptCount == 8, "Expected eight notes before turning history off")
+verify(keptCount == 9, "Expected nine notes before turning history off")
 history.choice = .dontKeep
 app.applyHistorySetting()
 verify(app.library == nil && app.columns.splitViewItems.count == 1, "Turning history off left the library showing")

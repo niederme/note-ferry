@@ -85,6 +85,9 @@ struct SummaryResult {
     var model: String?
     var usageJSON: String?
     var startedFromRevision: UUID?
+    /// The source revision the summary was made from, when that's older than the note's source:
+    /// a held summary applied after the source changed. The note then shows it may be out of date.
+    var madeFromSourceRevision: UUID? = nil
 }
 
 /// Everything Undo Summarize needs to put a note back the way it was.
@@ -396,7 +399,7 @@ final class LibraryStore {
                 note.setValue(result.providerID, forKey: "providerID")
                 note.setValue(result.model, forKey: "model")
                 note.setValue(result.usageJSON, forKey: "usageJSON")
-                note.setValue(note.value(forKey: "sourceRevisionID"), forKey: "summarySourceRevisionID")
+                note.setValue(result.madeFromSourceRevision ?? note.value(forKey: "sourceRevisionID"), forKey: "summarySourceRevisionID")
                 note.setValue(LibraryNote.Status.summarized.rawValue, forKey: "status")
                 if !keepSourceText, let active = try self.activeSourceObject(for: noteID) {
                     active.setValue(now, forKey: "discardedAt")

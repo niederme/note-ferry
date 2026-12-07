@@ -13,8 +13,11 @@ extension AppDelegate {
     var libraryStore: LibraryStore? { library?.store }
 
     /// Whether another note may be opened, created or deleted right now.
+    /// With notes kept, a running summary doesn't hold the window: it finishes for its own note
+    /// while another one is open (S14). An interview still does, because it asks in a sheet.
     var canSwitchNotes: Bool {
-        mode != .processing && interview == nil && runner == nil && claudeRunner == nil && localTask == nil
+        guard interview == nil else { return false }
+        return library != nil || (mode != .processing && !isRunningSummary)
     }
 
     // MARK: Turning history on and off
@@ -224,6 +227,7 @@ extension AppDelegate {
     }
 
     func clearNoteEditor() {
+        detachRunView()
         viewingDeletedNote = false
         newTranscript()
         refreshLibraryControls()
@@ -261,33 +265,40 @@ extension AppDelegate {
         do {
             guard let id = try saveSourceNow(), let store = libraryStore else { return }
             let note = try store.setMeetingDateIfAbsent(id, date: date, source: "summarized")
-            summaryTarget = (id, note.revisionID)
+            summaryTarget = SummaryTarget(noteID: id, revision: note.revisionID, sourceRevision: note.sourceRevisionID, body: note.bodyMarkdown)
         } catch { detail.stringValue = "This summary won’t be saved to your library: \(error.localizedDescription)" }
     }
 
-    func recordLibrarySummary(_ summary: Summary, usage: TokenUsage?) {
-        guard let target = summaryTarget, let store = libraryStore else { return }
+    /// Saves a finished summary on its note. A note that changed since the run began gets the
+    /// summary held and offered instead (S14). `markdown` comes from a run that finished in the
+    /// background, when the editor isn't showing it.
+    func recordLibrarySummary(_ summary: Summary, usage: TokenUsage?, run: SummaryRun? = nil, markdown: String? = nil) {
+        guard let target = summaryTarget, libraryStore != nil else { return }
         summaryTarget = nil
         let providerID: String
         let model: String?
-        switch operation {
+        switch run?.operation ?? operation {
         case .local: providerID = ProviderID.appleIntelligence; model = nil
         case .claude: providerID = ProviderID.claude; model = ClaudeRunner.modelID
         default: providerID = ProviderID.codex; model = ProviderSettings.shared.codexModel
         }
         // Tokens when the provider reported them, and the time the summary took, for Details.
-        var usageFields: [String: Int] = ["seconds": max(0, Int(Date().timeIntervalSince(started)))]
+        var usageFields: [String: Int] = ["seconds": max(0, Int(Date().timeIntervalSince(run?.started ?? started)))]
         if let usage { usageFields["input"] = usage.input; usageFields["output"] = usage.output }
         let usageJSON = (try? JSONSerialization.data(withJSONObject: usageFields, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) }
         do {
             let json = String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)
-            let result = SummaryResult(summaryJSON: json, markdown: resultMarkdown ?? "", providerID: providerID, model: model,
+            let result = SummaryResult(summaryJSON: json, markdown: markdown ?? resultMarkdown ?? "", providerID: providerID, model: model,
                                        usageJSON: usageJSON, startedFromRevision: target.revision)
-            summaryUndo = try store.applySummary(target.noteID, result, keepSourceText: history.keepSourceText)
-            markInterviewFinished(target.noteID)
-            if !history.keepSourceText { detail.stringValue += " The source moved to Recently Deleted." }
+            if let undo = try applyOrHold(target, result) {
+                summaryUndo = undo
+                markInterviewFinished(target.noteID)
+                if !history.keepSourceText { detail.stringValue += " The source moved to Recently Deleted." }
+            } else {
+                detail.stringValue = "The summary finished after this note changed, so it wasn’t applied. Choose Review Held Summary to use it or discard it."
+            }
         } catch {
-            detail.stringValue = "Copied, but not saved to your library: \(error.localizedDescription)"
+            detail.stringValue = (markdown == nil ? "Copied, but not saved to your library: " : "A summary finished but couldn’t be saved: ") + error.localizedDescription
         }
         library?.reload()
         refreshLibraryControls()
