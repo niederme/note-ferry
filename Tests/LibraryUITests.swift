@@ -249,6 +249,30 @@ verify(try store.note(fourthID).deletedAt != nil, "Discard Changes didn't let De
 verify(app.sourceAutosaver?.hasUnsavedChanges == false, "Discard Changes kept the edit")
 app.askAboutFailedSave = { _ in .discardChanges }
 
+// Settings cleanups use the same save guard as the sidebar, so the editor never falls back to older text.
+app.confirmHistoryCommand = { _, _, _ in true }
+app.library!.sidebar.select(.all)
+app.newNote()
+type("Settings guard draft", into: app.preview)
+let guardID = app.currentNoteID!
+try app.sourceAutosaver?.flush()
+let recentlyDeletedBefore = try store.notes(in: .recentlyDeleted).count + store.discardedSources().count
+verify(recentlyDeletedBefore > 0, "Nothing in Recently Deleted to test the Settings cleanup with")
+type(tooLarge, into: app.preview)
+app.askAboutFailedSave = { _ in .copyText }
+for command in [ProviderSettingsWindow.HistoryCommand.emptyRecentlyDeleted, .deleteDiscardedSources] {
+    verify(app.runHistoryCommand(command)?.hasPrefix("Nothing was deleted") == true, "A Settings cleanup went ahead after a failed save")
+}
+verify(try store.notes(in: .recentlyDeleted).count + store.discardedSources().count == recentlyDeletedBefore, "A Settings cleanup deleted items after a failed save")
+verify(app.preview.string == tooLarge, "A Settings cleanup reloaded older text over the unsaved edit")
+verify(app.sourceAutosaver?.hasUnsavedChanges == true, "A Settings cleanup dropped the unsaved edit")
+app.askAboutFailedSave = { _ in .discardChanges }
+type("Settings guard, edited", into: app.preview)
+verify(app.runHistoryCommand(.emptyRecentlyDeleted)?.hasPrefix("Removed") == true, "Empty Recently Deleted from Settings didn't run")
+verify(try store.source(for: guardID)?.text == "Settings guard, edited", "Empty Recently Deleted didn't save the pending edit first")
+verify(app.preview.string == "Settings guard, edited" && app.currentNoteID == guardID, "Empty Recently Deleted changed the open note")
+verify(try store.notes(in: .recentlyDeleted).isEmpty, "Empty Recently Deleted left deleted notes")
+
 // A formatted note that's later summarized is a summary, and Format Only clears summary details.
 app.library!.sidebar.select(.all)
 app.newNote()
@@ -282,7 +306,7 @@ verify(reformatted.kind == .format && reformatted.summaryJSON == nil && reformat
 
 // Turning history off returns to the single 2.1 window and keeps the library on disk.
 let keptCount = try store.notes(in: .all).count
-verify(keptCount == 6, "Expected six notes before turning history off")
+verify(keptCount == 7, "Expected seven notes before turning history off")
 history.choice = .dontKeep
 app.applyHistorySetting()
 verify(app.library == nil && app.columns.splitViewItems.count == 1, "Turning history off left the library showing")
@@ -297,6 +321,18 @@ try store.deleteNote(expiredID, now: Date().addingTimeInterval(-31 * 24 * 60 * 6
 app.libraryExists = { true }
 app.purgeExpiredHistory()
 verify((try? store.note(expiredID)) == nil, "Expired notes weren't removed with history off")
+
+// Delete All History drops a pending edit only after the deletion succeeds.
+history.choice = .keep
+app.applyHistorySetting()
+app.newNote()
+type("Draft before deleting everything", into: app.preview)
+verify(app.runHistoryCommand(.deleteAllHistory) == "All note history on this Mac was deleted.", "Delete All History from Settings didn't run")
+verify(try store.notes(in: .all).isEmpty && store.notes(in: .recentlyDeleted).isEmpty, "Delete All History left notes")
+verify(app.sourceAutosaver?.hasUnsavedChanges == false, "Delete All History kept the pending edit")
+verify(app.currentNoteID == nil && app.preview.string.isEmpty, "Delete All History left the deleted note open")
+spin(1.5)
+verify(try store.notes(in: .all).isEmpty, "A late autosave brought back a deleted note")
 
 defaults.removePersistentDomain(forName: suite)
 print("Passed \(libraryChecks) library UI checks. In-memory library; no network, model requests or clipboard writes.")

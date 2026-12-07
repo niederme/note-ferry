@@ -146,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         (try? LibraryStore.defaultDirectory()).map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Library.sqlite").path) } ?? false
     }
     var askAboutFailedSave: (Error) -> FailedSaveChoice = AppDelegate.askAboutFailedSave
+    var confirmHistoryCommand: (String, String, String) -> Bool = AppDelegate.confirmHistoryCommand
     var copyUnsavedText: (String) -> Void = { text in
         _ = try? ClipboardOutput.writePlainText(text, to: .general, expectedChange: NSPasteboard.general.changeCount)
     }

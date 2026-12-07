@@ -390,24 +390,22 @@ extension AppDelegate {
     func runHistoryCommand(_ command: ProviderSettingsWindow.HistoryCommand) -> String? {
         let store: LibraryStore
         do { store = try libraryStore ?? makeLibraryStore() } catch { return error.localizedDescription }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
+        let confirmed: Bool
         switch command {
         case .emptyRecentlyDeleted:
-            alert.messageText = "Empty Recently Deleted?"
-            alert.informativeText = "Notes and sources in Recently Deleted are removed from this Mac right away. This can’t be undone."
-            alert.addButton(withTitle: "Empty")
+            confirmed = confirmHistoryCommand("Empty Recently Deleted?", "Notes and sources in Recently Deleted are removed from this Mac right away. This can’t be undone.", "Empty")
         case .deleteDiscardedSources:
-            alert.messageText = "Delete discarded sources now?"
-            alert.informativeText = "Sources waiting in Recently Deleted are removed from this Mac right away. Their notes are kept. This can’t be undone."
-            alert.addButton(withTitle: "Delete Sources")
+            confirmed = confirmHistoryCommand("Delete discarded sources now?", "Sources waiting in Recently Deleted are removed from this Mac right away. Their notes are kept. This can’t be undone.", "Delete Sources")
         case .deleteAllHistory:
-            alert.messageText = "Delete all note history?"
-            alert.informativeText = "Every note, folder and source on this Mac is removed, including Recently Deleted. This can’t be undone."
-            alert.addButton(withTitle: "Delete All History")
+            confirmed = confirmHistoryCommand("Delete all note history?", "Every note, folder and source on this Mac is removed, including Recently Deleted. This can’t be undone.", "Delete All History")
         }
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        guard confirmed else { return nil }
+        // The cleanups save the open note first, like the sidebar's commands, so the editor never
+        // falls back to older stored text. Delete All History removes the note anyway, so it skips
+        // the save and drops the pending edit only once the deletion has worked.
+        if command != .deleteAllHistory, !flushNote() {
+            return "Nothing was deleted, because the open note couldn’t be saved."
+        }
         let message: String
         do {
             switch command {
@@ -418,20 +416,32 @@ extension AppDelegate {
                 let count = try store.deleteDiscardedSourcesNow()
                 message = count == 1 ? "Deleted 1 discarded source." : "Deleted \(count) discarded sources."
             case .deleteAllHistory:
-                sourceAutosaver?.discard()
                 _ = try store.deleteAllHistory()
+                sourceAutosaver?.discard()
+                summaryUndo = nil
                 message = "All note history on this Mac was deleted."
             }
         } catch { return error.localizedDescription }
         if library != nil {
-            if let id = currentNoteID, (try? store.note(id)) == nil || command == .deleteAllHistory {
+            // Only a note that no longer exists changes the editor. A note that's still there was
+            // just saved, so its text in the editor is already the newest.
+            if let id = currentNoteID, (try? store.note(id)) == nil {
                 currentNoteID = nil
                 if canSwitchNotes { clearNoteEditor() }
-            } else if currentNoteID != nil, canSwitchNotes {
-                loadOpenNote(preferSource: mode == .input)
             }
             library?.reload()
+            refreshLibraryControls()
         }
         return message
+    }
+
+    static func confirmHistoryCommand(_ title: String, _ message: String, _ action: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: action)
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }
