@@ -84,7 +84,16 @@ verify(choice.keepSourceToggle.isEnabled, "Keep source text stays off after Keep
 choice.continueButton.performClick(nil)
 verify(history.choice == .keep && history.keepSourceText, "The history choice wasn't saved")
 verify(app.library != nil, "Keep my notes didn't open the library")
-verify(app.columns.splitViewItems.count == 3, "The window doesn't have three columns")
+verify(app.columns.splitViewItems.count == 4 && app.columns.inspectorItem?.behavior == .inspector, "The window doesn't have three columns and an inspector")
+verify(app.columns.inspectorItem?.isCollapsed == true, "The inspector shows before it was asked for")
+verify(app.window.toolbar === app.libraryToolbar && app.window.titleVisibility == .hidden, "The library window has no toolbar")
+let toolbarIDs = app.libraryToolbar.items.map(\.itemIdentifier)
+for id in [NSToolbarItem.Identifier.toggleSidebar, .newFolder, .searchNotes, .newNote, .noteView, .share, .details] {
+    verify(toolbarIDs.contains(id), "The toolbar has no \(id.rawValue)")
+}
+verify(app.libraryToolbar.items.filter { [.newFolder, .searchNotes, .newNote, .share, .details].contains($0.itemIdentifier) }.allSatisfy { !$0.label.isEmpty && ($0.toolTip != nil || $0 is NSSearchToolbarItem) }, "A toolbar button has no label or tooltip")
+verify(app.noteHeader.isHidden && app.detail.superview === app.commandBar, "The note header still shows with the toolbar")
+verify(app.newButton.isHidden && app.providerPicker.isHidden, "New Note or the provider still shows in the bottom bar")
 verify(app.window.minSize.width >= 900 || app.window.minSize.width == app.window.screen?.visibleFrame.width, "The library window can be narrower than 900 points")
 
 // Text already in the window becomes the first note once history is on.
@@ -197,6 +206,18 @@ app.library!.setSearch("")
 
 // Delete moves a note to Recently Deleted, where it's read-only until recovered.
 app.library!.open(secondID)
+// ⌘⌫ deletes the note from the list, but deletes text while an editor has focus.
+let deleteItem: NSMenuItem = NSApp.mainMenu!.items.compactMap({ $0.submenu }).flatMap({ $0.items }).first(where: { $0.action == #selector(AppDelegate.deleteCurrentNote) })!
+verify(deleteItem.keyEquivalent == "\u{8}" && deleteItem.keyEquivalentModifierMask == [.command], "Delete Note isn't ⌘⌫")
+let focusBefore = app.window.firstResponder
+let focusEditor = NSTextView(); focusEditor.isEditable = true
+app.window.contentView!.addSubview(focusEditor)
+verify(app.window.makeFirstResponder(focusEditor), "The editor can not take focus")
+verify(!app.validateMenuItem(deleteItem), "⌘⌫ would delete the note while its text is being edited")
+app.window.makeFirstResponder(app.library!.list.table)
+focusEditor.removeFromSuperview()
+verify(app.validateMenuItem(deleteItem), "⌘⌫ can't delete the note from the list")
+app.window.makeFirstResponder(focusBefore)
 app.deleteCurrentNote()
 verify(try store.note(secondID).deletedAt != nil, "Delete didn't move the note to Recently Deleted")
 verify(app.currentNoteID == nil, "The deleted note is still open")
@@ -205,6 +226,7 @@ verify(app.library!.list.rows.map(\.noteID) == [secondID], "Recently Deleted doe
 app.library!.open(secondID)
 verify(app.viewingDeletedNote && app.summaryBlockReason != nil, "A deleted note can be summarized")
 verify(!app.preview.allowsTranscriptPaste, "A deleted note accepts a paste")
+verify(app.sourceLabel.stringValue.hasSuffix("Read only"), "A deleted note doesn't say it's read only")
 try capture(app.window, "library-recently-deleted")
 app.library!.recover(secondID)
 verify(try store.note(secondID).deletedAt == nil, "Recover didn't put the note back")
@@ -355,6 +377,12 @@ app.library!.open(firstID)
 app.library!.open(askedID)
 verify(app.showingQuestions && app.noteStates == [.source, .questions], "An unfinished interview didn't open in the Questions state")
 verify(app.noteStates[app.noteViewPicker.selectedSegment] == .questions && !app.noteViewPicker.isHidden, "The switch doesn't show Questions")
+verify(app.noteViewPicker.label(forSegment: app.noteViewPicker.selectedSegment) == "Context" && app.sourceLabel.stringValue == "Context · Read only", "Questions isn't called Context")
+app.toggleNoteInspector()
+verify(app.columns.isInspectorShown && app.inspector.text.contains("Summarize with") && app.inspector.text.contains("Last edited"), "The inspector doesn't show the note's details")
+verify(!app.inspector.providerPicker.isEnabled, "The inspector's summarizer can change while Context shows")
+app.toggleNoteInspector()
+verify(!app.columns.isInspectorShown, "Hide Inspector left it showing")
 verify(app.preview.string.contains("NOVA") && app.preview.string.contains("Skipped") && app.preview.string.contains("Unanswered"), "Questions don't show answers, skipped and unanswered ones")
 verify(!app.preview.isEditable, "The Questions record is editable")
 verify(app.primaryButton.title == "Continue Interview" && app.primaryButton.isEnabled, "Questions has no Continue Interview")
@@ -422,18 +450,25 @@ verify(app.noteActionButton.isHidden && app.primaryButton.title == "Summarize Ag
 show(.summary, in: app)
 
 // Details shows the date and where it came from, summarizer, model, tokens, time and Apple Notes.
-verify(!app.detailsButton.isHidden, "Details button is missing")
-var details = app.detailsText() ?? ""
-verify(details.contains("set when it was first summarized") && details.contains("Summarizer: Codex"), "Details doesn't show the date's origin or summarizer")
-verify(details.contains("Tokens: 1,200 input / 340 output") && details.contains("Time: 1:15"), "Details doesn't show tokens and time")
-verify(details.contains("Apple Notes: not exported yet"), "Details doesn't show the Apple Notes state")
-try store.recordExport(askedID, macName: "Studio", account: "iCloud", folderName: "Meetings")
-details = app.detailsText() ?? ""
-verify(details.contains("exported to Meetings in iCloud from Studio"), "Details doesn't show the export")
+verify(app.window.firstResponder === app.summaryEditor.textView, "Switching to the summary didn't put the caret in it")
+let summaryPage = app.summaryEditor.scrollView
+summaryPage.tile()
+verify(app.summaryEditor.textView.frame.height >= summaryPage.contentSize.height - 1, "The summary's I-beam stops below the last line")
+// With history on, they're in the inspector (⌥⌘I or the toolbar's Details).
 app.showDetails()
-verify(app.detailsPopover.isShown, "Details popover didn't open")
+verify(app.columns.isInspectorShown, "Details didn't open the inspector")
+var details = app.inspector.text
+verify(details.contains("set when it was first summarized") && details.contains("Summarizer: Codex"), "Details doesn't show the date's origin or summarizer")
+verify(details.contains("Tokens: 1,200 in, 340 out") && details.contains("Time: 1:15"), "Details doesn't show tokens and time")
+verify(details.contains("Apple Notes: Not exported yet"), "Details doesn't show the Apple Notes state")
+try store.recordExport(askedID, macName: "Studio", account: "iCloud", folderName: "Meetings")
+app.refreshInspector()
+details = app.inspector.text
+verify(details.contains("Exported to Meetings in iCloud from Studio"), "Details doesn't show the export")
+verify(app.inspector.providerPicker.isEnabled == false, "The summarizer can change on a summary")
 try capture(app.window, "library-details")
-app.detailsPopover.close()
+app.showDetails()
+verify(!app.columns.isInspectorShown, "Details didn't close the inspector")
 
 // Summarize Again: shown on a summary; an edited summary warns first, with Cancel as the default (S13, S50).
 verify(!app.noteActionButton.isHidden && app.noteActionButton.title == "Summarize Again" && app.noteActionButton.isEnabled, "Summarize Again is missing")
@@ -838,6 +873,8 @@ verify(keptCount == 12, "Expected twelve notes before turning history off")
 history.choice = .dontKeep
 app.applyHistorySetting()
 verify(app.library == nil && app.columns.splitViewItems.count == 1, "Turning history off left the library showing")
+verify(app.window.toolbar == nil && !app.noteHeader.isHidden && app.detail.superview === app.headerText, "Turning history off kept the library toolbar")
+verify(app.noteViewPicker.superview === app.labelRow, "Turning history off left the view switcher in the toolbar")
 verify(app.newButton.title == "Clear", "History off doesn't use Clear")
 app.operation = .codex
 app.display(summary)

@@ -193,7 +193,7 @@ extension AppDelegate {
         progress.isHidden = true
         providerAttribution.isHidden = true
         contextSection.isHidden = true
-        sourceLabel.stringValue = "Questions"
+        sourceLabel.stringValue = "Context · Read only"
         raw = nil
         updatingText = true
         preview.textStorage?.setAttributedString(Self.questionsRecord(interview))
@@ -201,7 +201,7 @@ extension AppDelegate {
         preview.undoManager?.removeAllActions()
         updatingText = false
         preview.isEditable = false; preview.allowsTranscriptPaste = false
-        preview.setAccessibilityLabel("Questions and answers, read only")
+        preview.setAccessibilityLabel("Context: questions and answers, read only")
         (preview.enclosingScrollView as? EditorScrollView)?.showsEditingBackground = false
         preview.scrollToBeginningOfDocument(nil)
         if let provider = interview.summaryProvider { selectedProvider = provider }
@@ -364,7 +364,13 @@ extension AppDelegate {
         guard currentNoteID != nil, canSwitchNotes, noteStates.indices.contains(sender.selectedSegment), flushNote() else {
             refreshLibraryControls(); return
         }
-        loadOpenNote(state: noteStates[sender.selectedSegment])
+        let state = noteStates[sender.selectedSegment]
+        loadOpenNote(state: state)
+        // The caret shows the summary takes typing.
+        if state == .summary, isEditingSummary {
+            window.makeFirstResponder(summaryEditor.textView)
+            summaryEditor.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        }
     }
 
     /// Source, Questions and Summary, for the states the open note has. Hidden with only one.
@@ -383,7 +389,7 @@ extension AppDelegate {
             let label: String
             switch state {
             case .source: label = "Source"
-            case .questions: label = "Questions"
+            case .questions: label = "Context"
             case .summary: label = note?.kind == .format ? "Formatted" : "Summary"
             }
             noteViewPicker.setLabel(label, forSegment: index)
@@ -397,6 +403,7 @@ extension AppDelegate {
         syncSummaryEditor()
         newButton.title = library == nil ? "Clear" : "New Note"
         newButton.toolTip = library == nil ? "Clear this window so you can paste new text." : "Start a new note (⌘N)."
+        refreshLibraryCommandBar()
     }
 
     // MARK: Details (S11)
@@ -415,6 +422,7 @@ extension AppDelegate {
     }
 
     @objc func showDetails() {
+        if library != nil { toggleNoteInspector(); return }
         if detailsPopover.isShown { detailsPopover.close(); return }
         guard let text = detailsText() else { return }
         let label = NSTextField(wrappingLabelWithString: text)
