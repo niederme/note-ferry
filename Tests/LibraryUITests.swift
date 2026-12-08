@@ -278,6 +278,7 @@ app.library!.sidebar.select(.recentlyDeleted)
 verify(app.library!.list.rows.contains { if case .source(let source, _) = $0 { return source.noteID == fourthID }; return false }, "The discarded source isn't in Recently Deleted")
 app.undoSummarize()
 verify(try store.source(for: fourthID)?.text == "Riley: Budget review moved to Friday.", "Undo Summarize didn't bring the source back")
+verify(!app.canRedoSummary, "Redo Summarize is offered after an undo that brought a source back")
 history.keepSourceText = true
 
 // Put Back saves the open note's pending edit first, so it can't overwrite the source put back.
@@ -368,6 +369,13 @@ app.recordLibrarySummary(summary, usage: nil)
 verify(try store.note(kindID).kind == .summary, "Summarizing a formatted note left it as Format Only")
 app.undoSummarize()
 verify(try store.note(kindID).kind == .format, "Undo Summarize didn't restore Format Only")
+let redoItem = NSMenuItem(title: "Redo Summarize", action: #selector(AppDelegate.redoSummarize), keyEquivalent: "")
+verify(app.validateMenuItem(redoItem), "Redo Summarize isn't offered after Undo Summarize")
+app.redoSummarize()
+verify(try store.note(kindID).kind == .summary && store.note(kindID).bodyMarkdown.contains("Launch planning") && app.mode == .result, "Redo Summarize didn't put the summary back")
+verify(app.canUndoSummary && !app.canRedoSummary, "After Redo, Undo Summarize isn't offered again")
+app.undoSummarize()
+verify(try store.note(kindID).kind == .format, "Undo after Redo didn't restore Format Only")
 app.loadOpenNote(preferSource: true)
 app.operation = .claude
 app.raw = app.preview.string

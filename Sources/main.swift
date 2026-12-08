@@ -170,7 +170,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     /// Agent edits to notes that weren't in the editor, so opening the note can still undo them (S37).
     var pendingAgentEdits: [UUID: PendingAgentEdit] = [:]
     var autosaveFailing = false
-    var summaryUndo: SummaryUndo?
+    /// Any new summary, note switch or undo ends Redo Summarize.
+    var summaryUndo: SummaryUndo? { didSet { if !redoingSummary { summaryRedo = nil } } }
+    /// Edit > Redo Summarize: the summary Undo Summarize took away, and the undo to restore after.
+    var summaryRedo: (redo: SummaryUndo, undo: SummaryUndo)?
+    var redoingSummary = false
     var summaryTarget: SummaryTarget?
     /// The summary in flight. It keeps running when another note is opened (S14).
     var run: SummaryRun?
@@ -487,6 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(withTitle: "Undo Summarize", action: #selector(undoSummarize), keyEquivalent: "").target = self
+        editMenu.addItem(withTitle: "Redo Summarize", action: #selector(redoSummarize), keyEquivalent: "").target = self
         editMenu.addItem(withTitle: "Revert to Generated Summary", action: #selector(revertToGeneratedSummary), keyEquivalent: "").target = self
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
@@ -577,6 +582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             item.title = columns.isInspectorShown ? "Hide Inspector" : "Show Inspector"
             return library != nil
         case #selector(undoSummarize): return canUndoSummary
+        case #selector(redoSummarize): return canRedoSummary
         case #selector(revertToGeneratedSummary): return canRevertToGenerated
         case #selector(copyMarkdown): return mode == .result && resultMarkdown != nil
         case #selector(copyContext): return mode == .result && !resultContext.isEmpty && operation != .format

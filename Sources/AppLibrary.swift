@@ -368,11 +368,42 @@ extension AppDelegate {
            !confirmHistoryCommand("Undo Summarize?", "The summary goes back to how it was before, and your changes to the new summary are lost.", "Undo Summarize") {
             return
         }
+        let after = try? store.note(undo.previous.id)
         do {
             try store.undoSummary(undo)
             summaryUndo = nil
+            // Redo puts the summary back. Not when the undo brought back a source the summary
+            // had let go: redoing would have to discard it again.
+            if let after, undo.discardedSourceID == nil {
+                summaryRedo = (SummaryUndo(previous: after, discardedSourceID: nil, sourceRevisionAfter: after.sourceRevisionID), undo)
+            }
             loadOpenNote(preferSource: true)
             detail.stringValue = "Summary undone."
+        } catch { showError(error) }
+        library?.reload()
+    }
+
+    var canRedoSummary: Bool {
+        guard let redo = summaryRedo?.redo, redo.previous.id == currentNoteID, canSwitchNotes,
+              let note = try? libraryStore?.note(redo.previous.id) else { return false }
+        return note.sourceRevisionID == redo.sourceRevisionAfter && note.deletedAt == nil
+    }
+
+    /// Edit > Redo Summarize: the summary comes back as it was, and Undo Summarize works again.
+    @objc func redoSummarize() {
+        guard flushNote(), canRedoSummary, let (redo, undo) = summaryRedo, let store = libraryStore else { return }
+        if let note = try? store.note(redo.previous.id), note.isEditedSinceGenerated,
+           !confirmHistoryCommand("Redo Summarize?", "The summary comes back, and your changes since Undo Summarize are lost.", "Redo Summarize") {
+            return
+        }
+        do {
+            try store.undoSummary(redo)
+            redoingSummary = true
+            summaryUndo = undo
+            redoingSummary = false
+            summaryRedo = nil
+            loadOpenNote(state: .summary)
+            detail.stringValue = "Summary redone."
         } catch { showError(error) }
         library?.reload()
     }
