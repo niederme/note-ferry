@@ -14,7 +14,7 @@ final class AutomationServer {
     private var listener: Int32 = -1
     private var connections: Set<Int32> = []
 
-    init(settings: AutomationSettings, host: AutomationHost, path: String = AutomationWire.socketPath(),
+    init(settings: AutomationSettings, host: AutomationHost, path: String = AutomationWire.socketPath(for: Bundle.main.bundleURL),
          perform: @escaping (@escaping () -> Void) -> Void = { work in DispatchQueue.main.sync(execute: work) }) {
         self.settings = settings
         self.host = host

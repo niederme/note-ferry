@@ -1002,8 +1002,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         self.interviewUsage = interviewUsage
         snapshot = initialClipboard
         raw = text; rich = nil; resultMarkdown = nil; lastWrite = nil
-        summaryDate = Date() // The title's date. Captured now, so a summary that finishes after midnight keeps its day.
-        prepareLibrarySummary(date: summaryDate!)
+        // The title's date: the note's meeting date, else now. Captured before the run, so a
+        // summary that finishes after midnight keeps its day. Both render paths use it.
+        summaryDate = prepareLibrarySummary(date: Date())
         let answers = InterviewSession.summaryText(clarifications)
         resultContext = [SummaryContext.normalized(context), answers.isEmpty ? "" : "Clarifications\n" + answers].filter { !$0.isEmpty }.joined(separator: "\n\n")
         let token = UUID(); jobID = token

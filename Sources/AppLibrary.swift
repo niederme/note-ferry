@@ -273,14 +273,19 @@ extension AppDelegate {
 
     /// Called when a summary starts: saves the source, dates the note, and remembers the revision
     /// so a note that changed meanwhile isn't overwritten.
-    func prepareLibrarySummary(date: Date) {
+    /// Returns the date the summary's title uses: the note's meeting date when it has one (such
+    /// as a date an agent gave it), so the title matches the date in the list.
+    @discardableResult
+    func prepareLibrarySummary(date: Date) -> Date {
         summaryTarget = nil
-        guard library != nil else { return }
+        guard library != nil else { return date }
         do {
-            guard let id = try saveSourceNow(), let store = libraryStore else { return }
+            guard let id = try saveSourceNow(), let store = libraryStore else { return date }
             let note = try store.setMeetingDateIfAbsent(id, date: date, source: "summarized")
             summaryTarget = SummaryTarget(noteID: id, revision: note.revisionID, sourceRevision: note.sourceRevisionID, body: note.bodyMarkdown)
+            return note.meetingDate ?? date
         } catch { detail.stringValue = "This summary won’t be saved to your library: \(error.localizedDescription)" }
+        return date
     }
 
     /// Saves a finished summary on its note. A note that changed since the run began gets the

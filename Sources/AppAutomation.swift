@@ -37,7 +37,14 @@ extension AppDelegate: AutomationHost {
     @objc func openAutomation() { automationWindow.show() }
 
     var automationStore: LibraryStore? { libraryStore }
-    var automationProvider: SummaryProvider { selectedProvider }
+    /// Opening a note with an unfinished interview switches to that interview's provider, so
+    /// that's the provider a summary of it would use.
+    func automationProvider(for noteID: UUID) -> SummaryProvider {
+        guard let note = try? libraryStore?.note(noteID), !note.hasResult,
+              let interview = InterviewProgress.decode(note.interviewJSON), interview.hasContent, interview.isUnfinished,
+              let provider = interview.summaryProvider else { return selectedProvider }
+        return provider
+    }
 
     /// The approval sheet. Allow Once is the default button and covers this one request.
     func automationAsk(_ client: AutomationClient, _ request: AutomationRequest) -> AutomationAnswer {
@@ -86,18 +93,24 @@ extension AppDelegate: AutomationHost {
 
     func automationChanged() { library?.reload() }
 
-    func automationSummarize(_ noteID: UUID) throws -> String {
+    func automationSummarize(_ noteID: UUID, provider: SummaryProvider) throws -> String {
         guard library != nil else { throw AutomationError.refused("Note history is off in Note Ferry.") }
         guard canSwitchNotes, !isRunningSummary, !showingQuestions else {
             throw AutomationError.refused("Note Ferry is busy with another summary or questions. Try again when it’s done.")
         }
-        if noteID != currentNoteID { openNote(noteID) }
-        guard currentNoteID == noteID, let note = openedNote else { throw AutomationError.refused("Note Ferry couldn’t open that note.") }
-        window.makeKeyAndOrderFront(nil)
-        if note.summaryJSON != nil { summarizeAgain() } else {
-            loadOpenNote(state: .source)
-            summarizeInput()
+        if let note = try? libraryStore?.note(noteID), note.isEditedSinceGenerated {
+            throw AutomationError.refused("This note’s summary has the person’s edits. They can choose Summarize Again in Note Ferry to replace them.")
         }
+        if noteID != currentNoteID { openNote(noteID) }
+        guard currentNoteID == noteID else { throw AutomationError.refused("Note Ferry couldn’t open that note.") }
+        loadOpenNote(state: .source)
+        guard mode == .input, !showingQuestions else { throw AutomationError.refused("Note Ferry couldn’t start summarizing that note.") }
+        // Only the provider that was approved may receive the source.
+        guard selectedProvider == provider else {
+            throw AutomationError.refused("This note would be summarized with \(selectedProvider.displayName), not \(provider.displayName), so nothing was sent. Try again.")
+        }
+        window.makeKeyAndOrderFront(nil)
+        summarizeInput()
         if isRunningSummary || showingQuestions {
             return "Summarizing started in Note Ferry. If it has interview questions, they wait for the person there."
         }

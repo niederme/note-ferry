@@ -15,7 +15,9 @@ extension CoreTests {
         func automationPrepare(noteID: UUID) throws {}
         func automationEdited(noteID: UUID, previousBody: String, note: LibraryNote) { edits.append((noteID, previousBody)) }
         func automationChanged() {}
-        func automationSummarize(_ noteID: UUID) throws -> String { summarized.append(noteID); return "started" }
+        func automationProvider(for noteID: UUID) -> SummaryProvider { automationProvider }
+        var summarizedWith: [SummaryProvider] = []
+        func automationSummarize(_ noteID: UUID, provider: SummaryProvider) throws -> String { summarized.append(noteID); summarizedWith.append(provider); return "started" }
     }
 
     static func automationTests() throws {
@@ -183,6 +185,11 @@ extension CoreTests {
         let stale = call(mcp, "update_note", ["id": createdID.uuidString, "revision": revision, "markdown": "# Old view"])
         check(stale.isError && stale.text.contains(note.revisionID!.uuidString), "A stale revision is refused with the current one: \(stale.text)")
         check(try store.note(createdID).bodyMarkdown == note.bodyMarkdown, "A stale edit changes nothing")
+        for mode in ["Append", "apend", 1] as [Any] {
+            let wrong = call(mcp, "update_note", ["id": createdID.uuidString, "revision": note.revisionID!.uuidString, "markdown": "# Gone", "mode": mode])
+            check(wrong.isError && wrong.text.contains("mode"), "An unknown mode \(mode) is refused")
+        }
+        check(try store.note(createdID).bodyMarkdown == note.bodyMarkdown && store.note(createdID).revisionID == note.revisionID, "A bad mode leaves the body and revision alone")
 
         // Folder limits: notes elsewhere look like they don't exist; moving needs both folders.
         client = settings.client(clientID)!
@@ -202,6 +209,7 @@ extension CoreTests {
         host.automationProvider = .apple
         check(!call(mcp, "summarize_note", ["id": createdID.uuidString]).isError && host.summarized == [createdID], "Apple Intelligence runs on this Mac with no prompt")
         check(host.asked.count == 1, "Only the cloud request asked")
+        check(host.summarizedWith == [.apple], "The app is told to use exactly the provider that was checked")
 
         settings.remove(clientID)
         check(call(mcp, "list_notes", [:]).text.contains("removed"), "Removing the client takes effect on its next request")
@@ -227,10 +235,13 @@ extension CoreTests {
         check((attributes[.posixPermissions] as? Int) == 0o700, "The socket's folder is private to this user")
         check(((try? FileManager.default.attributesOfItem(atPath: path))?[.posixPermissions] as? Int) == 0o600, "The socket is private to this user")
 
+        // The helper only talks to the code it expects: here, this test process.
+        var serverCode = CommandLine.arguments[0]
         func run(code: String, _ messages: [[String: Any]]) throws -> [[String: Any]] {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: helper)
-            process.environment = ["NOTE_FERRY_AUTOMATION_SOCKET": path, "NOTE_FERRY_PAIRING_CODE": code, "NOTE_FERRY_MCP_EPHEMERAL": "1"]
+            process.environment = ["NOTE_FERRY_AUTOMATION_SOCKET": path, "NOTE_FERRY_PAIRING_CODE": code, "NOTE_FERRY_MCP_EPHEMERAL": "1",
+                                   "NOTE_FERRY_SERVER_CODE": serverCode]
             let input = Pipe(), output = Pipe()
             process.standardInput = input; process.standardOutput = output
             try process.run()
@@ -242,10 +253,19 @@ extension CoreTests {
         }
         let hello: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": "2025-06-18", "clientInfo": ["name": "Test Agent", "version": "1"]]]
 
+        // Something else listening on the socket gets nothing: no code, no token.
+        let impostorCode = settings.pairing.start()!
+        serverCode = helper
+        let impostor = try run(code: impostorCode, [hello])
+        check(((impostor.first?["error"] as? [String: Any])?["message"] as? String)?.contains("Something other than Note Ferry") == true, "The helper talked to a server it can't verify: \(impostor)")
+        check(settings.clients.isEmpty && settings.pairing.code == impostorCode && settings.pairing.failures == 0, "The helper sent its pairing code before verifying the server")
+        serverCode = CommandLine.arguments[0]
+
         let refused = try run(code: "AAAA-AAAA", [hello])
         check(((refused.first?["error"] as? [String: Any])?["message"] as? String)?.contains("pairing code") == true, "A wrong code comes back as an error: \(refused)")
 
         let code = settings.pairing.start()!
+        check(code != impostorCode, "Pairing gave a new code")
         let replies = try run(code: code, [
             hello,
             ["jsonrpc": "2.0", "method": "notifications/initialized"],

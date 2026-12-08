@@ -1,15 +1,20 @@
 import Foundation
+import CryptoKit
+import Security
 
 /// The local connection between the note-ferry-mcp helper and the app: a Unix socket in a
 /// folder only this user can open, carrying one JSON message per line. Shared by the app and
 /// the helper, so it depends on nothing else.
 enum AutomationWire {
-    /// NOTE_FERRY_AUTOMATION_SOCKET overrides the path, for tests.
-    static func socketPath() -> String {
+    /// The socket for one copy of the app, so a development build and an installed one never
+    /// answer for each other. NOTE_FERRY_AUTOMATION_SOCKET overrides the path, for tests.
+    static func socketPath(for app: URL) -> String {
         if let path = ProcessInfo.processInfo.environment["NOTE_FERRY_AUTOMATION_SOCKET"], !path.isEmpty { return path }
+        let identity = SHA256.hash(data: Data(app.resolvingSymlinksInPath().standardizedFileURL.path.utf8))
+            .prefix(8).map { String(format: "%02x", $0) }.joined()
         let base = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Note Ferry/Automation", isDirectory: true)
-        return base.appendingPathComponent("automation.sock").path
+        return base.appendingPathComponent("\(identity).sock").path
     }
 
     private static func address(_ path: String) -> sockaddr_un? {
@@ -50,6 +55,24 @@ enum AutomationWire {
         let connected = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
         guard connected == 0 else { close(fd); return nil }
         return fd
+    }
+
+    /// Whether the process at the other end of `fd` is the signed code at `reference`: it must
+    /// satisfy that code's designated requirement (its exact build when signed ad hoc, or its
+    /// identifier and team when signed with a Developer ID). Checked by audit token, not pid.
+    static func peerIsCode(at reference: URL, fd: Int32) -> Bool {
+        var token = audit_token_t()
+        var length = socklen_t(MemoryLayout<audit_token_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0 else { return false }
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(reference as CFURL, [], &staticCode) == errSecSuccess, let staticCode,
+              SecStaticCodeCheckValidity(staticCode, [], nil) == errSecSuccess else { return false }
+        var requirement: SecRequirement?
+        guard SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess, let requirement else { return false }
+        let attributes = [kSecGuestAttributeAudit: Data(bytes: &token, count: MemoryLayout<audit_token_t>.size)] as CFDictionary
+        var code: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
     }
 
     /// Only processes running as this user may talk to the app.

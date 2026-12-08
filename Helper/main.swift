@@ -12,7 +12,6 @@ import Security
 setvbuf(stdout, nil, _IOFBF, 0)
 let environment = ProcessInfo.processInfo.environment
 let pairingCode = environment["NOTE_FERRY_PAIRING_CODE"].map { $0.uppercased().filter { $0.isLetter || $0.isNumber } } ?? ""
-let socketPath = AutomationWire.socketPath()
 
 /// This client's id and token, in the Keychain under its pairing code. NOTE_FERRY_MCP_EPHEMERAL
 /// keeps them in memory instead, for tests.
@@ -60,9 +59,31 @@ func appBundle() -> URL? {
     return app.pathExtension == "app" ? app : nil
 }
 
-/// Connects to the app, launching it first if it isn't listening.
-func connect() -> AutomationLineChannel? {
-    if let fd = AutomationWire.connect(to: socketPath) { return AutomationLineChannel(fd: fd) }
+/// The app this helper may hand credentials to: the app it's inside. With a test socket,
+/// NOTE_FERRY_SERVER_CODE names the code that must be listening instead.
+let serverCode: URL? = {
+    if environment["NOTE_FERRY_AUTOMATION_SOCKET"] != nil { return environment["NOTE_FERRY_SERVER_CODE"].map { URL(fileURLWithPath: $0) } }
+    return appBundle()
+}()
+let socketPath = appBundle().map { AutomationWire.socketPath(for: $0) } ?? environment["NOTE_FERRY_AUTOMATION_SOCKET"] ?? ""
+
+enum Failure: Error { case message(String) }
+
+/// Connects to the app, launching it first if it isn't listening. Nothing is sent until the
+/// listener proves it is that app.
+func connect() throws -> AutomationLineChannel? {
+    guard let serverCode, !socketPath.isEmpty else {
+        throw Failure.message("Run note-ferry-mcp from inside Note Ferry.app (Contents/Helpers), as Note Ferry’s Automation settings show.")
+    }
+    func attempt() throws -> AutomationLineChannel? {
+        guard let fd = AutomationWire.connect(to: socketPath) else { return nil }
+        guard AutomationWire.peerIsThisUser(fd), AutomationWire.peerIsCode(at: serverCode, fd: fd) else {
+            close(fd)
+            throw Failure.message("Something other than Note Ferry answered on its automation connection, so nothing was sent. Quit and reopen Note Ferry, then try again.")
+        }
+        return AutomationLineChannel(fd: fd)
+    }
+    if let channel = try attempt() { return channel }
     guard environment["NOTE_FERRY_AUTOMATION_SOCKET"] == nil, let app = appBundle() else { return nil }
     let open = Process()
     open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -71,16 +92,15 @@ func connect() -> AutomationLineChannel? {
     open.waitUntilExit()
     for _ in 0..<60 {
         usleep(250_000)
-        if let fd = AutomationWire.connect(to: socketPath) { return AutomationLineChannel(fd: fd) }
+        if let channel = try attempt() { return channel }
     }
     return nil
 }
 
-enum Failure: Error { case message(String) }
 
 /// A connection that has passed its handshake.
 func openSession(reportedName: String) throws -> AutomationLineChannel {
-    guard let channel = connect() else {
+    guard let channel = try connect() else {
         throw Failure.message("Couldn’t reach Note Ferry. Open it and turn on Allow other apps to use Note Ferry in its Automation settings.")
     }
     func handshake(_ hello: [String: Any]) -> [String: Any] {

@@ -4,8 +4,9 @@ import Foundation
 /// request at a time.
 protocol AutomationHost: AnyObject {
     var automationStore: LibraryStore? { get }
-    /// The provider Summarize uses right now.
-    var automationProvider: SummaryProvider { get }
+    /// The provider summarizing this note would use: an unfinished interview's own provider, or
+    /// the one chosen in the window.
+    func automationProvider(for noteID: UUID) -> SummaryProvider
     /// Shows the approval sheet (S34).
     func automationAsk(_ client: AutomationClient, _ request: AutomationRequest) -> AutomationAnswer
     /// Saves the person's pending edits to this note first, so a revision check sees them.
@@ -14,8 +15,9 @@ protocol AutomationHost: AnyObject {
     func automationEdited(noteID: UUID, previousBody: String, note: LibraryNote)
     /// Notes or folders changed: the library list reloads.
     func automationChanged()
-    /// Starts summarizing a saved note in the window. Returns what to tell the agent.
-    func automationSummarize(_ noteID: UUID) throws -> String
+    /// Starts summarizing a saved note in the window with exactly `provider`, the one that was
+    /// approved, refusing if the note would go to another. Returns what to tell the agent.
+    func automationSummarize(_ noteID: UUID, provider: SummaryProvider) throws -> String
 }
 
 /// The MCP server for one paired client: JSON-RPC 2.0 messages in, responses out. It speaks
@@ -290,7 +292,14 @@ final class AutomationMCP {
             throw AutomationError.invalid("Give the revision you read, from get_note or list_notes.")
         }
         guard let markdown = arguments["markdown"] as? String else { throw AutomationError.invalid("Give the Markdown to write.") }
-        let append = (arguments["mode"] as? String ?? "replace") == "append"
+        // Only a missing mode means replace: a typo must never take the path that overwrites.
+        let append: Bool
+        switch arguments["mode"] {
+        case nil, is NSNull: append = false
+        case let mode as String where mode == "replace": append = false
+        case let mode as String where mode == "append": append = true
+        default: throw AutomationError.invalid("mode must be \"replace\" or \"append\". Nothing was changed.")
+        }
         let folders = Dictionary(uniqueKeysWithValues: try store.folders().map { ($0.id, $0.name) })
         try gate.check(clientID, AutomationRequest(capability: .edit, action: "\(append ? "add to" : "replace") the text of “\(note.listTitle)”",
                                                    folders: [note.folderID.flatMap { folders[$0] } ?? "No folder"]))
@@ -331,13 +340,13 @@ final class AutomationMCP {
         let note = try visibleNote(store, arguments)
         guard note.kind == .summary else { throw AutomationError.invalid("This is a Format only note, so there’s nothing to summarize.") }
         guard note.hasSource else { throw AutomationError.invalid("This note has no source text kept on this Mac to summarize.") }
-        let provider = host.automationProvider
+        let provider = host.automationProvider(for: note.id)
         let folders = Dictionary(uniqueKeysWithValues: try store.folders().map { ($0.id, $0.name) })
         if let capability = AutomationCapability.summarizing(with: provider) {
             try gate.check(clientID, AutomationRequest(capability: capability, action: "summarize “\(note.listTitle)” with \(provider.displayName)",
                                                        folders: [note.folderID.flatMap { folders[$0] } ?? "No folder"]))
         }
-        let message = try host.automationSummarize(note.id)
+        let message = try host.automationSummarize(note.id, provider: provider)
         return ["id": note.id.uuidString, "provider": provider.displayName, "message": message]
     }
 }
