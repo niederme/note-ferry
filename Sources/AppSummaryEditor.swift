@@ -69,7 +69,7 @@ extension AppDelegate {
         let wasShowing = !summaryEditor.scrollView.isHidden
         editingSummaryNoteID = nil
         summaryEditor.scrollView.isHidden = true
-        preview.enclosingScrollView?.isHidden = false
+        preview.enclosingScrollView?.isHidden = !contextPane.isHidden
         if wasShowing, window.firstResponder === summaryEditor.textView { window.makeFirstResponder(preview) }
     }
 

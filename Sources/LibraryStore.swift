@@ -327,6 +327,26 @@ final class LibraryStore {
         }
     }
 
+    /// Saves only the note's own context, from the Context view. The source stays as it is,
+    /// kept or not, and a summary made before the change shows as possibly out of date.
+    @discardableResult
+    func saveContext(_ noteID: UUID, _ contextText: String, now: Date = Date()) throws -> LibraryNote {
+        guard contextText.utf8.count <= Self.maxTextBytes else { throw LibraryError.tooLarge }
+        return try write {
+            let note = try self.fetchNote(noteID)
+            guard (note.value(forKey: "contextText") as? String ?? "") != contextText else { return note }
+            let sourceRevision = UUID()
+            if let active = try self.activeSourceObject(for: noteID) {
+                active.setValue(contextText, forKey: "contextText")
+                active.setValue(sourceRevision, forKey: "sourceRevisionID")
+            }
+            note.setValue(contextText, forKey: "contextText")
+            note.setValue(sourceRevision, forKey: "sourceRevisionID")
+            self.bumpRevision(note, now: now)
+            return note
+        }
+    }
+
     /// Saves the editable note body. With `expectedRevision`, a body written against an older
     /// revision is refused rather than overwriting an edit it hasn't seen.
     @discardableResult

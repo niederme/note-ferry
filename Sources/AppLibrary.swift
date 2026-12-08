@@ -55,6 +55,11 @@ extension AppDelegate {
             save: { draft in try store.saveBody(draft.noteID, markdown: draft.markdown) },
             onSaved: { [weak self] in DispatchQueue.main.async { self?.autosaveSucceeded() } },
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
+        contextAutosaver = Autosaver<ContextDraft>(
+            label: "me.nieder.note-ferry.context-autosave",
+            save: { draft in try store.saveContext(draft.noteID, draft.text) },
+            onSaved: { [weak self] in DispatchQueue.main.async { self?.autosaveSucceeded() } },
+            onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
         interviewAutosaver = Autosaver<InterviewDraft>(
             label: "me.nieder.note-ferry.interview-autosave",
             save: { draft in try store.saveInterview(draft.noteID, json: draft.json) },
@@ -79,6 +84,7 @@ extension AppDelegate {
         sourceAutosaver = nil
         bodyAutosaver = nil
         interviewAutosaver = nil
+        contextAutosaver = nil
         library = nil
         currentNoteID = nil
         summaryUndo = nil; summaryTarget = nil
@@ -125,6 +131,7 @@ extension AppDelegate {
         // Interview answers save on their own; a failure there shows in the note and keeps them pending.
         try? interviewAutosaver?.flush()
         if let saver = sourceAutosaver, !flush(saver, text: { self.preview.string }) { return false }
+        if let saver = contextAutosaver, !flush(saver, text: { self.contextPane.textView.string }) { return false }
         if let saver = bodyAutosaver, !flush(saver, text: { self.summaryEditor.textView.string }) { return false }
         return true
     }
@@ -266,7 +273,7 @@ extension AppDelegate {
             preview.allowsTranscriptPaste = false
             detail.stringValue = "This note is in Recently Deleted. Recover it to edit or summarize it."
         } else if note.summaryMayBeOutOfDate {
-            detail.stringValue = "The source changed after this summary. Summarize again to update it."
+            detail.stringValue = "The source or context changed after this summary. Summarize again to use it."
         } else {
             detail.stringValue = "Press ⌘Return or Copy in the toolbar, then paste into Apple Notes."
         }

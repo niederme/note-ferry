@@ -119,6 +119,7 @@ extension AppDelegate {
         }
         let source = (try? store.source(for: id)) ?? nil
         detachRunView()
+        hideContextPane()
         showingQuestions = false
         detailsPopover.close()
         viewingDeletedNote = note.deletedAt != nil
@@ -135,7 +136,7 @@ extension AppDelegate {
         let state: NoteState
         switch requested {
         case .summary? where hasBody: state = .summary
-        case .questions? where interview != nil: state = .questions
+        case .questions?: state = .questions
         case .source? where source != nil || !hasBody || allowEmptySource: state = .source
         default:
             if hasBody { state = .summary }
@@ -144,7 +145,7 @@ extension AppDelegate {
         }
         switch state {
         case .summary: showLibraryResult(note, source: source)
-        case .questions: showQuestions(note, interview!)
+        case .questions: showQuestions(note, interview)
         case .source: showSourceState(note, source: source)
         }
         if heldSummaries[id] != nil && !viewingDeletedNote {
@@ -185,7 +186,7 @@ extension AppDelegate {
 
     /// The Questions state: a read-only record of the interview, with its next steps in the
     /// bottom bar. The editor never holds source text here, so nothing in it is saved.
-    func showQuestions(_ note: LibraryNote, _ interview: InterviewProgress) {
+    func showQuestions(_ note: LibraryNote, _ interview: InterviewProgress?) {
         showingQuestions = true
         mode = .input
         clearRecovery()
@@ -193,10 +194,10 @@ extension AppDelegate {
         progress.isHidden = true
         providerAttribution.isHidden = true
         contextSection.isHidden = true
-        sourceLabel.stringValue = "Context · Read only"
+        sourceLabel.stringValue = "Context"
         raw = nil
         updatingText = true
-        preview.textStorage?.setAttributedString(Self.questionsRecord(interview))
+        preview.textStorage?.setAttributedString(interview.map(Self.questionsRecord) ?? NSAttributedString())
         preview.setSelectedRange(NSRange(location: 0, length: 0))
         preview.undoManager?.removeAllActions()
         updatingText = false
@@ -204,17 +205,47 @@ extension AppDelegate {
         preview.setAccessibilityLabel("Context: questions and answers, read only")
         (preview.enclosingScrollView as? EditorScrollView)?.showsEditingBackground = false
         preview.scrollToBeginningOfDocument(nil)
-        if let provider = interview.summaryProvider { selectedProvider = provider }
+        // The interview first, then the person's own context, editable unless deleted.
+        contextEditor.string = note.contextText
+        contextPane.show(record: interview.map(Self.questionsRecord), context: note.contextText,
+                         editable: !viewingDeletedNote && canSwitchNotes)
+        contextPane.isHidden = false
+        preview.enclosingScrollView?.isHidden = true
+        if let provider = interview?.summaryProvider { selectedProvider = provider }
         if viewingDeletedNote {
             detail.stringValue = "This note is in Recently Deleted. Recover it to continue."
-        } else if !interview.isUnfinished {
+        } else if note.summaryMayBeOutOfDate {
+            detail.stringValue = "The source or context changed since this summary. Summarize again to use it."
+        } else if let interview, !interview.isUnfinished {
             detail.stringValue = "The questions and answers used for this note’s summary."
-        } else if interview.awaitingResponse && interview.pending.isEmpty {
+        } else if let interview, interview.awaitingResponse && interview.pending.isEmpty {
             detail.stringValue = "Note Ferry stopped while waiting for questions. Nothing is sent again until you choose Retry Questions."
-        } else {
+        } else if interview != nil {
             detail.stringValue = "Your answers are saved as you type. Continue the interview, or summarize now."
+        } else {
+            detail.stringValue = "Anything you add here goes with the source when you summarize."
         }
         refreshCommandBar()
+    }
+
+    /// The person typed in the context box: saved on its own, and kept in step with the
+    /// context that runs send.
+    func contextPaneChanged(_ text: String) {
+        guard library != nil, let id = currentNoteID, showingQuestions, !viewingDeletedNote else { return }
+        updatingText = true
+        contextEditor.string = text
+        updatingText = false
+        contextAutosaver?.update(ContextDraft(noteID: id, text: text))
+        if openedNote?.summaryJSON != nil {
+            detail.stringValue = "Context changed since this summary. Summarize again to use it."
+        }
+    }
+
+    func hideContextPane() {
+        guard !contextPane.isHidden else { return }
+        if window.firstResponder === contextPane.textView { window.makeFirstResponder(preview) }
+        contextPane.isHidden = true
+        preview.enclosingScrollView?.isHidden = false
     }
 
     /// Each question with its answer. Skipped ones say so; pending ones show the draft so far.
@@ -244,7 +275,8 @@ extension AppDelegate {
         let interview = openInterview
         let unfinished = interview?.isUnfinished ?? false
         let waiting = interview.map { $0.awaitingResponse && $0.pending.isEmpty } ?? false
-        primaryButton.title = !unfinished ? "Summarize Again" : (waiting ? "Retry Questions" : "Continue Interview")
+        let summarized = openedNote?.summaryJSON != nil
+        primaryButton.title = !unfinished ? (summarized ? "Summarize Again" : "Summarize") : (waiting ? "Retry Questions" : "Continue Interview")
         primaryButton.toolTip = waiting ? "Ask for questions again. Nothing was resent automatically." : nil
         primaryButton.isEnabled = !viewingDeletedNote && canSwitchNotes && !isRunningSummary && (unfinished || openedNote?.hasSource == true)
         window.defaultButtonCell = primaryButton.cell as? NSButtonCell
@@ -261,8 +293,7 @@ extension AppDelegate {
     }
 
     func questionsPrimaryAction() {
-        guard let interview = openInterview else { return }
-        if interview.isUnfinished { runFromQuestions(.continueInterview) } else { summarizeAgain() }
+        if let interview = openInterview, interview.isUnfinished { runFromQuestions(.continueInterview) } else { summarizeAgain() }
     }
 
     /// Continue Interview, Retry Questions, Skip Questions and Summarize With These Answers all
@@ -394,7 +425,7 @@ extension AppDelegate {
         if let note {
             let editingSource = mode == .input && !showingQuestions
             if note.hasSource || !note.hasResult || editingSource { states.append(.source) }
-            if InterviewProgress.decode(note.interviewJSON)?.hasContent == true { states.append(.questions) }
+            states.append(.questions)  // Context is always there, for the person's own context.
             if note.hasResult { states.append(.summary) }
         }
         noteStates = states

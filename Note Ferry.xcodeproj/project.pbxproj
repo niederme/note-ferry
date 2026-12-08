@@ -40,6 +40,7 @@
 		BD377A239D9DF28C02CCFF2D /* SummaryPrompt.txt in Resources */ = {isa = PBXBuildFile; fileRef = 7E28FFB786781A82528C4282 /* SummaryPrompt.txt */; };
 		C67DB0FE82027F0FBF2676B1 /* HistorySettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 119286DBBE1BCF29EBC05841 /* HistorySettings.swift */; };
 		D18C6FA2CC0B56D9848148F3 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43688D7348230BD3C1EF3745 /* main.swift */; };
+		D75D2653F05B21167C5F0831 /* ContextPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 410D5EEB29CCAA51CEBFC497 /* ContextPane.swift */; };
 		DA38A5D445647A08B2A13B3B /* LocalSummarizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C64FEA22A29A3AA80DD17F /* LocalSummarizer.swift */; };
 		DCC6181127108DBA1E0DB035 /* AutomationWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = E55FA0FDC4E50522D929D2C6 /* AutomationWire.swift */; };
 		E3557016FCCAB94EAB261CE1 /* AppSummaryEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF18682E81FCA71D3A547629 /* AppSummaryEditor.swift */; };
@@ -80,6 +81,7 @@
 		373D98B1A19F56307760BB7B /* InterviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterviewTests.swift; sourceTree = "<group>"; };
 		3B3837E7E84BCB9A1D485336 /* EditorSample.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorSample.swift; sourceTree = "<group>"; };
 		3D9D9E5AE8004927DA995386 /* MarkdownFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownFormatter.swift; sourceTree = "<group>"; };
+		410D5EEB29CCAA51CEBFC497 /* ContextPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextPane.swift; sourceTree = "<group>"; };
 		4113F9016FF1208C1333D219 /* 2.1-hero.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "2.1-hero.png"; sourceTree = "<group>"; };
 		41A859A73753A194026D2E19 /* test-autosave.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "test-autosave.sh"; sourceTree = "<group>"; };
 		41CEAF0CC83373B1FD44D050 /* AutosaveCrashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutosaveCrashTests.swift; sourceTree = "<group>"; };
@@ -280,6 +282,7 @@
 				D92891458F4A0144A3C319F0 /* Autosave.swift */,
 				20E40BB7A0D2892512DC8219 /* ClaudeRunner.swift */,
 				E1DB0A2634A266C41CB046B0 /* CodexDiscovery.swift */,
+				410D5EEB29CCAA51CEBFC497 /* ContextPane.swift */,
 				99AEB9F31C0DB7834DF5EEDB /* Core.swift */,
 				5CB57D38CDA542438B919FA0 /* HistoryChoiceWindow.swift */,
 				119286DBBE1BCF29EBC05841 /* HistorySettings.swift */,
@@ -464,6 +467,7 @@
 				A82FC670A4222811DFD39F7D /* Autosave.swift in Sources */,
 				339A3E0CBAB37A38BC707F59 /* ClaudeRunner.swift in Sources */,
 				5C75E821244935D4D1E4D7F7 /* CodexDiscovery.swift in Sources */,
+				D75D2653F05B21167C5F0831 /* ContextPane.swift in Sources */,
 				B2BABFAC3992A84FC7681E71 /* Core.swift in Sources */,
 				6E5C10C14688DF6C2DBA1E82 /* HistoryChoiceWindow.swift in Sources */,
 				C67DB0FE82027F0FBF2676B1 /* HistorySettings.swift in Sources */,

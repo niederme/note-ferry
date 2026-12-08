@@ -141,6 +141,8 @@ extension AppDelegate: NSToolbarDelegate {
     func refreshLibraryCommandBar() {
         guard library != nil else { formatMenuButton.isHidden = true; return }
         newButton.isHidden = true
+        // The note's context lives in the Context view.
+        contextSection.isHidden = true
         providerPicker.isHidden = true
         providerInfoButton.isHidden = true
         detailsButton.isHidden = true

@@ -203,6 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     let inspector = NoteInspectorViewController()
     /// Summarize | ▾ Format Only, in the bottom bar with history on.
     let formatMenuButton = NSButton(title: "", target: nil, action: nil)
+    /// The Context view, and the saver for its context box.
+    let contextPane = ContextPane()
+    var contextAutosaver: Autosaver<ContextDraft>?
     var confirmReplaceEdits: (NSWindow, @escaping (Bool) -> Void) -> Void = AppDelegate.confirmReplaceEdits
     var askInterviewSourceChanged: () -> InterviewSourceChoice = AppDelegate.askInterviewSourceChanged
     lazy var historyChoiceWindow = HistoryChoiceWindow()
@@ -313,6 +316,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let preferredHeight = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 250)
         preferredHeight.priority = .defaultHigh; preferredHeight.isActive = true
         configureSummaryEditor(in: root, after: scroll)
+        root.addArrangedSubview(contextPane)
+        contextPane.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+        let paneHeight = contextPane.heightAnchor.constraint(greaterThanOrEqualToConstant: 250)
+        paneHeight.priority = .defaultHigh; paneHeight.isActive = true
+        contextPane.isHidden = true
+        contextPane.onChange = { [weak self] text in self?.contextPaneChanged(text) }
         contextSection.orientation = .vertical; contextSection.alignment = .leading; contextSection.spacing = 8
         contextButton.isBordered = false
         contextButton.font = .systemFont(ofSize: 13)
@@ -409,7 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         recoverySettingsButton.action = #selector(openSettings)
         skipInterviewButton.isHidden = true; retryButton.isHidden = true; recoverySettingsButton.isHidden = true
         cancelButton.action = #selector(cancel); cancelButton.keyEquivalent = "\u{1b}"
-        for view in [header, progress, spinner, labelRow, scroll, contextSection, providerAttribution] { view.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -56).isActive = true }
+        for view in [header, progress, spinner, labelRow, scroll, contextPane, contextSection, providerAttribution] { view.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -56).isActive = true }
         configureCommandBar()
         let frame = window.frame
         columns = LibrarySplitViewController(noteView: noteView)
