@@ -41,6 +41,7 @@ extension AppDelegate {
         _ = try? store.purgeExpired()
         let controller = LibraryController(store: store)
         controller.canSwitchNotes = { [weak self] in self?.canSwitchNotes ?? false }
+        controller.runningNoteID = { [weak self] in self?.run?.noteID }
         controller.onOpen = { [weak self] id in self?.openNote(id) }
         controller.onOpenNoteChanged = { [weak self] in self?.reloadOpenNote() }
         controller.onError = { [weak self] error in self?.showError(error) }

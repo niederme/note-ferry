@@ -151,7 +151,8 @@ extension AppDelegate: NSToolbarDelegate {
         formatMenuButton.isEnabled = formatButton.isEnabled
         formatButton.isHidden = true
         // Copy is in the toolbar; the bar keeps Summarize Again for a summarized note.
-        if mode == .result { primaryButton.isHidden = true } else { primaryButton.isHidden = false }
+        // Copy is in the toolbar, and a run's only action is Cancel.
+        primaryButton.isHidden = mode == .result || mode == .processing
         if (preview.enclosingScrollView as? EditorScrollView)?.showsEditingBackground == true {
             (preview.enclosingScrollView as? EditorScrollView)?.showsEditingBackground = false
         }

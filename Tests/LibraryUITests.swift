@@ -583,6 +583,10 @@ let runID = app.currentNoteID!
 let clipboardBefore = NSPasteboard.general.changeCount
 var token = startRun(app, on: runID)
 verify(app.isRunningSummary && app.mode == .processing && app.library!.canSwitchNotes(), "Notes can't be switched while a summary runs")
+let runRow = app.library!.list.rows.firstIndex { if case .note(let note, _) = $0 { return note.id == runID }; return false }!
+let runCell = app.library!.list.tableView(app.library!.list.table, viewFor: nil, row: runRow)!
+verify(runCell.accessibilityLabel()?.hasSuffix("summarizing") == true, "The running note's row doesn't say it's summarizing")
+verify(app.spinner.controlSize == .small && !(app.spinner.contentFilters.isEmpty), "The running bar isn't the small gray one")
 app.library!.open(firstID)
 verify(app.currentNoteID == firstID && app.mode != .processing && app.isRunningSummary, "Opening another note stopped or kept showing the run")
 verify(app.spinner.isHidden && app.cancelButton.isHidden, "The other note shows the run's progress")

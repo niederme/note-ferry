@@ -52,12 +52,16 @@ import AppKit
         check(field.enclosingScrollView!.isHidden, "Choice question showed free text before Something else")
         let proposal = button("The proposal", in: panel)
         let schedule = button("The schedule", in: panel)
-        let custom = button("Something else", in: panel)
+        let custom = button("Other…", in: panel)
         check([proposal, schedule, custom].allSatisfy { $0.state == .off }, "A factual answer was preselected")
         proposal.performClick(nil)
         check(proposal.state == .on && schedule.state == .off && field.enclosingScrollView!.isHidden, "Preset selection revealed free text or selected multiple answers")
         schedule.performClick(nil)
         check(proposal.state == .off && schedule.state == .on, "Radio choices are not mutually exclusive")
+        schedule.performClick(nil)
+        check(schedule.state == .off && proposal.state == .off, "Clicking the chosen card again didn't clear it")
+        check(schedule.accessibilityRole() == .radioButton && schedule.frame.height >= ChoiceCardButton.minimumHeight, "Choices aren't cards read as radio buttons")
+        schedule.performClick(nil)
         custom.performClick(nil)
         check(!field.enclosingScrollView!.isHidden && panel.firstResponder === field, "Something else did not reveal and focus the text field")
         field.string = "The proposal, but this was an offer, not a commitment."
@@ -123,8 +127,8 @@ import AppKit
         press(button("The schedule", in: threePanel), keyCode: 48, characters: "\t")
         check(threePanel.firstResponder === threeFields[1], "Tab from a radio group did not reach the next question")
         let longChoice = threeViews.compactMap { $0 as? NSButton }.first { $0.title.count > 100 }!
-        check(longChoice.frame.height > 22 && longChoice.cell?.wraps == true, "Long radio label is clipped instead of wrapping")
-        let customChoices = threeViews.compactMap { $0 as? NSButton }.filter { $0.title == "Something else" }
+        check(longChoice.frame.height > ChoiceCardButton.minimumHeight && longChoice.cell?.wraps == true, "Long choice card is clipped instead of wrapping")
+        let customChoices = threeViews.compactMap { $0 as? NSButton }.filter { $0.title == "Other…" }
         for choice in customChoices { choice.performClick(nil) }
         check(customChoices.allSatisfy { $0.state == .on }, "Selecting one question changed another question's radio group")
         threePanel.contentView!.layoutSubtreeIfNeeded()

@@ -177,7 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var redoingSummary = false
     var summaryTarget: SummaryTarget?
     /// The summary in flight. It keeps running when another note is opened (S14).
-    var run: SummaryRun?
+    /// The note list shows which note is being summarized.
+    var run: SummaryRun? { didSet { if oldValue?.noteID != run?.noteID { library?.list.reload() } } }
     /// Summaries that finished after their note changed: held, never applied over the edits.
     var heldSummaries: [UUID: HeldSummary] = [:]
     /// Summaries that failed while another note was open, shown when their note opens again.
@@ -268,6 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         progress.textColor = .secondaryLabelColor; progress.isHidden = true
         root.addArrangedSubview(progress)
         spinner.style = .bar; spinner.isIndeterminate = true; spinner.isHidden = true
+        spinner.controlSize = .small
+        // A quiet gray bar: the running state uses no accent color.
+        spinner.wantsLayer = true
+        spinner.contentFilters = [CIFilter(name: "CIColorControls", parameters: ["inputSaturation": 0])].compactMap { $0 }
         root.addArrangedSubview(spinner)
         sourceLabel.font = .systemFont(ofSize: 13, weight: .medium)
         let labelSpacer = NSView()
