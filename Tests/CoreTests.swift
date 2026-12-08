@@ -46,6 +46,7 @@ final class MockClaudeURLProtocol: URLProtocol {
         try codexDiscoveryTests(root: root)
         try interviewTests(root: root)
         try libraryTests(root: root)
+        try automationTests()
         let preferencesSuite = "me.nieder.note-ferry.tests.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: preferencesSuite)!
         defer { preferences.removePersistentDomain(forName: preferencesSuite) }

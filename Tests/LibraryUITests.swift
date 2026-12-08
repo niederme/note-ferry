@@ -7,6 +7,9 @@ func verify(_ condition: @autoclosure () throws -> Bool, _ message: String) {
     if (try? condition()) != true { fputs("FAIL: \(message)\n", stderr); exit(1) }
 }
 func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+func verify(throws work: () throws -> Void, _ message: String) {
+    do { try work(); fputs("FAIL: \(message)\n", stderr); exit(1) } catch {}
+}
 func spin(_ seconds: TimeInterval = 0.05) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 func capture(_ window: NSWindow, _ name: String) throws {
     window.contentView!.layoutSubtreeIfNeeded()
@@ -30,8 +33,7 @@ func startRun(_ app: AppDelegate, on id: UUID) -> UUID {
     app.loadOpenNote(state: .source)
     app.operation = .codex
     app.raw = app.preview.string
-    app.summaryDate = Date()
-    app.prepareLibrarySummary(date: app.summaryDate!)
+    app.summaryDate = app.prepareLibrarySummary(date: Date())
     let token = UUID()
     app.jobID = token
     app.mode = .processing
@@ -490,6 +492,24 @@ verify(app.currentNoteID == firstID && app.mode == .result && app.detail.stringV
 verify(NSPasteboard.general.changeCount == clipboardBefore, "A background summary wrote the clipboard")
 verify(!app.isRunningSummary && app.run == nil, "The run didn't end")
 
+// A note with its own meeting date (as an agent can give it) uses that date in the summary's title,
+// in the background and in front, so the title matches the list.
+let meetingDay = Calendar.current.date(byAdding: .day, value: -3, to: Calendar.current.startOfDay(for: Date()))!
+for background in [true, false] {
+    let datedID = try store.createNote().id
+    try store.saveSource(datedID, text: "Dated meeting source. Lee will send the notes to the team by Friday.", context: "")
+    try store.setMeetingDate(datedID, date: meetingDay, source: "automation")
+    token = startRun(app, on: datedID)
+    verify(app.summaryDate == meetingDay, "The run didn't take the note's meeting date")
+    if background { app.library!.open(firstID) }
+    app.finish(token, result: .success(summary), usage: nil)
+    app.localTask?.cancel(); app.localTask = nil
+    verify(try store.note(datedID).bodyMarkdown == SummaryMarkdown.markdown(summary, date: meetingDay),
+           "A \(background ? "background" : "foreground") summary's title doesn't use the note's meeting date")
+    try store.deleteNoteNow(datedID)
+}
+app.library!.open(firstID)
+
 // A move doesn't hold the result; a source edit does, and the held summary is offered, never applied over the edit.
 token = startRun(app, on: runID)
 app.library!.open(firstID)
@@ -637,6 +657,78 @@ verify(try store.note(editID).bodyMarkdown.contains("**Bring** name tags"), "Swi
 verify(try app.isEditingSummary && editor.string == store.note(firstID).bodyMarkdown, "The editor still shows the other note")
 app.library!.open(editID)
 verify(app.isEditingSummary && editor.string.contains("**Bring** name tags"), "Reopening the note didn't show the edit")
+// S37: an agent's edit is one undoable change in the note, open or not.
+let agentSettings = AutomationSettings(defaults: UserDefaults(suiteName: "note-ferry-ui-automation-\(UUID().uuidString)")!, tokens: MemoryTokenStore())
+agentSettings.isEnabled = true
+guard case .paired(let agentID, _) = agentSettings.pair(code: agentSettings.pairing.start()!, reportedName: "Agent") else { fatalError("Agent didn't pair") }
+var agentClient = agentSettings.client(agentID)!
+agentClient.setLevel(.allowed, for: .edit)
+agentSettings.update(agentClient)
+let agent = AutomationMCP(clientID: agentID, settings: agentSettings, host: app)
+func agentUpdate(_ id: UUID, _ markdown: String) throws -> Bool {
+    let request: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "update_note", "arguments": [
+        "id": id.uuidString, "revision": try store.note(id).revisionID!.uuidString, "markdown": markdown]]]
+    let response = try JSONSerialization.jsonObject(with: agent.handle(AutomationMCP.encode(request))!) as! [String: Any]
+    return (response["result"] as? [String: Any])?["isError"] as? Bool == false
+}
+let beforeAgent = editor.string
+verify(try agentUpdate(editID, "# Agent rewrite"), "The agent's edit to the open note was refused")
+verify(try editor.string == "# Agent rewrite" && store.note(editID).bodyMarkdown == "# Agent rewrite", "The agent's edit didn't reach the open editor and the note")
+verify(editor.undoManager?.undoActionName == "Agent Edit", "The agent's edit isn't on the note's Undo")
+spin()
+editor.undoManager?.undo()
+verify(editor.string == beforeAgent, "Undo didn't bring back the text from before the agent's edit")
+verify(app.flushNote(), "Saving after Undo failed")
+verify(try store.note(editID).bodyMarkdown == beforeAgent, "Undoing the agent's edit didn't save")
+let closedBody = try store.note(firstID).bodyMarkdown
+verify(try agentUpdate(firstID, "# Agent edit while closed"), "The agent's edit to a closed note was refused")
+app.library!.open(firstID)
+verify(editor.string == "# Agent edit while closed" && editor.undoManager?.undoActionName == "Agent Edit", "Opening a note an agent edited didn't offer Undo Agent Edit")
+spin()
+editor.undoManager?.undo()
+verify(editor.string == closedBody, "Undo didn't restore the closed note's earlier text")
+verify(app.flushNote(), "Saving after Undo failed")
+verify(try store.note(firstID).bodyMarkdown == closedBody, "Undoing the closed note's agent edit didn't save")
+app.library!.open(editID)
+// An agent's summary goes only to the provider that was checked. Opening a note with an unfinished
+// interview switches to that interview's provider, so that's the one checked, and a mismatch stops.
+let interviewedID = try store.createNote().id
+try store.saveSource(interviewedID, text: "Interviewed source. Mo owns the rollout plan for March.", context: "")
+var claudeInterview = InterviewProgress(provider: SummaryProvider.claude.rawValue, sourceRevisionID: try store.note(interviewedID).sourceRevisionID)
+claudeInterview.pending = [Clarification(id: "q1", question: ClarificationQuestion(question: "Who is Mo?", excerpt: "", options: []), answer: "")]
+claudeInterview.drafts = [""]; claudeInterview.selectedOptions = [nil]; claudeInterview.round = 1
+try store.saveInterview(interviewedID, json: claudeInterview.json())
+let providerBeforeAgent = app.selectedProvider
+app.selectedProvider = .apple
+agentClient = agentSettings.client(agentID)!
+agentClient.setLevel(.off, for: .summarizeClaude)
+agentSettings.update(agentClient)
+verify(app.automationProvider(for: interviewedID) == .claude, "The provider check doesn't follow the note's unfinished interview")
+let summarizeRequest: [String: Any] = ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "summarize_note", "arguments": ["id": interviewedID.uuidString]]]
+let summarizeResponse = try JSONSerialization.jsonObject(with: agent.handle(AutomationMCP.encode(summarizeRequest))!) as! [String: Any]
+verify((summarizeResponse["result"] as? [String: Any])?["isError"] as? Bool == true && !app.isRunningSummary, "Claude is off for this app, yet its summary request went ahead")
+verify(throws: { try app.automationSummarize(interviewedID, provider: .apple) }, "A run approved for Apple Intelligence could go to Claude")
+verify(!app.isRunningSummary && app.run == nil && app.mode != .processing, "A refused provider still started a run")
+app.selectedProvider = providerBeforeAgent
+app.library!.open(editID)
+try store.deleteNoteNow(interviewedID)
+// An edit still waiting to autosave counts: the agent can't summarize over it.
+let bodyBeforePendingCheck = try store.note(editID).bodyMarkdown
+try store.revertToGenerated(editID)
+app.library!.open(firstID)
+app.library!.open(editID)
+verify(try !store.note(editID).isEditedSinceGenerated && app.isEditingSummary, "The note should start unedited")
+app.selectedProvider = .apple
+append("\n\nJust typed, not saved yet", to: editor)
+verify(app.bodyAutosaver?.hasUnsavedChanges == true, "The edit should still be waiting to save")
+let pendingRequest: [String: Any] = ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "summarize_note", "arguments": ["id": editID.uuidString]]]
+let pendingResponse = try JSONSerialization.jsonObject(with: agent.handle(AutomationMCP.encode(pendingRequest))!) as! [String: Any]
+verify((pendingResponse["result"] as? [String: Any])?["isError"] as? Bool == true && !app.isRunningSummary, "An agent summarized over an edit that hadn't autosaved yet")
+verify(try store.note(editID).bodyMarkdown.hasSuffix("Just typed, not saved yet") && editor.string.hasSuffix("Just typed, not saved yet"), "The pending edit was lost")
+app.selectedProvider = providerBeforeAgent
+app.library!.open(firstID)
+try store.saveBody(editID, markdown: bodyBeforePendingCheck)
+app.library!.open(editID)
 try capture(app.window, "library-editor")
 // Summarize Again warns before replacing edits; Undo Summarize asks before dropping edits to a new summary.
 var warnedAboutEdits = false
