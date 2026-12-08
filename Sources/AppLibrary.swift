@@ -63,7 +63,10 @@ extension AppDelegate {
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
         interviewAutosaver = Autosaver<InterviewDraft>(
             label: "me.nieder.note-ferry.interview-autosave",
-            save: { draft in try store.saveInterview(draft.noteID, json: draft.json) },
+            save: { draft in
+                try store.saveInterview(draft.noteID, json: draft.json)
+                if draft.marksSummaryStale { try store.markSourceChanged(draft.noteID) }
+            },
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
         columns.inspectorController = inspector
         columns.showLibrary(controller)

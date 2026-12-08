@@ -10,6 +10,8 @@ enum ResumeChoice: Equatable { case continueInterview, skip, answers }
 struct InterviewDraft {
     var noteID: UUID
     var json: String?
+    /// Answers changed after they were used for the summary, which may now be out of date.
+    var marksSummaryStale = false
 }
 
 /// The answer when the source changed after an interview asked its questions.
@@ -207,7 +209,7 @@ extension AppDelegate {
         preview.scrollToBeginningOfDocument(nil)
         // The interview first, then the person's own context, editable unless deleted.
         contextEditor.string = note.contextText
-        contextPane.show(record: interview.map(Self.questionsRecord), context: note.contextText,
+        contextPane.show(interview: interview, context: note.contextText,
                          editable: !viewingDeletedNote && canSwitchNotes)
         contextPane.isHidden = false
         preview.enclosingScrollView?.isHidden = true
@@ -239,6 +241,16 @@ extension AppDelegate {
         if openedNote?.summaryJSON != nil {
             detail.stringValue = "Context changed since this summary. Summarize again to use it."
         }
+    }
+
+    /// The person changed an answer in Context: saved with the note, and a summary made from
+    /// the earlier answers is marked as possibly out of date.
+    func contextAnswersChanged(_ progress: InterviewProgress) {
+        guard library != nil, let id = currentNoteID, showingQuestions, !viewingDeletedNote else { return }
+        let summarized = openedNote?.summaryJSON != nil
+        interviewAutosaver?.update(InterviewDraft(noteID: id, json: progress.json(), marksSummaryStale: summarized && progress.finished))
+        if summarized { detail.stringValue = "Context changed since this summary. Summarize again to use it." }
+        refreshQuestionsCommandBar()
     }
 
     func hideContextPane() {

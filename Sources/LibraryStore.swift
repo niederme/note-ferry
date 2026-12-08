@@ -327,6 +327,21 @@ final class LibraryStore {
         }
     }
 
+    /// Marks a note's summary as possibly out of date, as a source edit would: used when the
+    /// interview answers it was made from change.
+    @discardableResult
+    func markSourceChanged(_ noteID: UUID, now: Date = Date()) throws -> LibraryNote {
+        try write {
+            let note = try self.fetchNote(noteID)
+            guard note.value(forKey: "summaryJSON") != nil else { return note }
+            let sourceRevision = UUID()
+            try self.activeSourceObject(for: noteID)?.setValue(sourceRevision, forKey: "sourceRevisionID")
+            note.setValue(sourceRevision, forKey: "sourceRevisionID")
+            self.bumpRevision(note, now: now)
+            return note
+        }
+    }
+
     /// Saves only the note's own context, from the Context view. The source stays as it is,
     /// kept or not, and a summary made before the change shows as possibly out of date.
     @discardableResult

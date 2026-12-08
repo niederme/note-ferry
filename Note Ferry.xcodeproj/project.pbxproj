@@ -40,6 +40,7 @@
 		BD377A239D9DF28C02CCFF2D /* SummaryPrompt.txt in Resources */ = {isa = PBXBuildFile; fileRef = 7E28FFB786781A82528C4282 /* SummaryPrompt.txt */; };
 		C67DB0FE82027F0FBF2676B1 /* HistorySettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 119286DBBE1BCF29EBC05841 /* HistorySettings.swift */; };
 		D18C6FA2CC0B56D9848148F3 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43688D7348230BD3C1EF3745 /* main.swift */; };
+		D2A7525E67C3419AB85AC244 /* ChoiceCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA64E1F30D8474190647CD63 /* ChoiceCards.swift */; };
 		D75D2653F05B21167C5F0831 /* ContextPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 410D5EEB29CCAA51CEBFC497 /* ContextPane.swift */; };
 		DA38A5D445647A08B2A13B3B /* LocalSummarizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C64FEA22A29A3AA80DD17F /* LocalSummarizer.swift */; };
 		DCC6181127108DBA1E0DB035 /* AutomationWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = E55FA0FDC4E50522D929D2C6 /* AutomationWire.swift */; };
@@ -130,6 +131,7 @@
 		B3B590F4E3E16DAF52160E3B /* LibraryUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryUITests.swift; sourceTree = "<group>"; };
 		B71B5DB84DE7FAB0ABF49FBE /* Sparkle.LICENSE */ = {isa = PBXFileReference; path = Sparkle.LICENSE; sourceTree = "<group>"; };
 		B8826CC7D0D07ECFD1839186 /* 2.1.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = 2.1.md; sourceTree = "<group>"; };
+		BA64E1F30D8474190647CD63 /* ChoiceCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChoiceCards.swift; sourceTree = "<group>"; };
 		BA8A2AC2000503314EA87A8E /* 2.1-summary-dark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "2.1-summary-dark.png"; sourceTree = "<group>"; };
 		BADCE6A69DF5F2D902F91972 /* SettingsWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindow.swift; sourceTree = "<group>"; };
 		BBB7A072E2DF95001BDE9D94 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
@@ -280,6 +282,7 @@
 				1CD8E5AF4F7904B995BED303 /* AutomationWindow.swift */,
 				E55FA0FDC4E50522D929D2C6 /* AutomationWire.swift */,
 				D92891458F4A0144A3C319F0 /* Autosave.swift */,
+				BA64E1F30D8474190647CD63 /* ChoiceCards.swift */,
 				20E40BB7A0D2892512DC8219 /* ClaudeRunner.swift */,
 				E1DB0A2634A266C41CB046B0 /* CodexDiscovery.swift */,
 				410D5EEB29CCAA51CEBFC497 /* ContextPane.swift */,
@@ -465,6 +468,7 @@
 				A34CDC16873F0A04DCD4BD92 /* AutomationWindow.swift in Sources */,
 				DCC6181127108DBA1E0DB035 /* AutomationWire.swift in Sources */,
 				A82FC670A4222811DFD39F7D /* Autosave.swift in Sources */,
+				D2A7525E67C3419AB85AC244 /* ChoiceCards.swift in Sources */,
 				339A3E0CBAB37A38BC707F59 /* ClaudeRunner.swift in Sources */,
 				5C75E821244935D4D1E4D7F7 /* CodexDiscovery.swift in Sources */,
 				D75D2653F05B21167C5F0831 /* ContextPane.swift in Sources */,

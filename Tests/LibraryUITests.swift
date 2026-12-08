@@ -153,7 +153,7 @@ try capture(app.window, "library-summary")
 // Context: with no interview, just the note's own context, editable and saved on its own.
 show(.questions, in: app)
 verify(!app.contextPane.isHidden && app.preview.enclosingScrollView!.isHidden && app.summaryEditor.scrollView.isHidden, "Context doesn't show its own view")
-verify(app.contextPane.interviewRecord.isHidden && app.contextPane.textView.string == "NOVA is our scheduling project." && app.contextPane.textView.isEditable, "Context doesn't hold the note's context")
+verify(app.contextPane.answers.isHidden && app.contextPane.textView.string == "NOVA is our scheduling project." && app.contextPane.textView.isEditable, "Context doesn't hold the note's context")
 verify(app.contextPane.textView.placeholder == ContextPane.placeholder, "The context box has no placeholder")
 verify(app.primaryButton.title == "Summarize Again", "Context offers the wrong main action")
 type("NOVA is our scheduling project. Alex leads pricing.", into: app.contextPane.textView)
@@ -413,7 +413,28 @@ app.library!.open(firstID)
 app.library!.open(askedID)
 verify(app.showingQuestions && app.noteStates == [.source, .questions], "An unfinished interview didn't open in the Questions state")
 verify(app.noteStates[app.noteViewPicker.selectedSegment] == .questions && !app.noteViewPicker.isHidden, "The switch doesn't show Questions")
-verify(!app.contextPane.isHidden && !app.contextPane.interviewRecord.isHidden && app.contextPane.interviewRecord.stringValue.contains("NOVA"), "Context doesn't show the interview first")
+verify(!app.contextPane.isHidden && !app.contextPane.answers.isHidden && app.contextPane.answers.fields.map(\.text) == ["NOVA", "", ""], "Context doesn't show the interview first")
+// Answers can be edited in Context, submitted and pending alike, and clearing one can be undone.
+let pendingField = app.contextPane.answers.fields[2]
+pendingField.field.stringValue = "Alex leads pricing"
+pendingField.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: pendingField.field))
+verify(!pendingField.clearButton.isHidden, "An answer with text has no clear button")
+verify(try app.flushNote() && InterviewProgress.decode(try store.note(askedID).interviewJSON)?.drafts == ["Alex leads pricing"], "A pending answer edited in Context wasn't saved")
+let answerUndo = app.window.undoManager!
+while answerUndo.groupingLevel > 0 { answerUndo.endUndoGrouping() }
+answerUndo.groupsByEvent = false
+answerUndo.removeAllActions()
+answerUndo.beginUndoGrouping(); app.contextPane.answers.fields[0].clear(); answerUndo.endUndoGrouping()
+verify(try app.flushNote() && InterviewProgress.decode(try store.note(askedID).interviewJSON)?.history[0].answer == "", "Clearing a submitted answer wasn't saved")
+answerUndo.undo()
+verify(try app.contextPane.answers.fields[0].text == "NOVA" && app.flushNote() && InterviewProgress.decode(try store.note(askedID).interviewJSON)?.history[0].answer == "NOVA", "Undo didn't bring the cleared answer back")
+answerUndo.redo()
+verify(app.contextPane.answers.fields[0].text.isEmpty, "Redo didn't clear the answer again")
+answerUndo.undo()
+answerUndo.groupsByEvent = true
+pendingField.field.stringValue = ""
+pendingField.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: pendingField.field))
+verify(try app.flushNote() && InterviewProgress.decode(try store.note(askedID).interviewJSON) == asked, "Context edits didn't restore the interview")
 verify(app.noteViewPicker.label(forSegment: app.noteViewPicker.selectedSegment) == "Context" && app.sourceLabel.stringValue == "Context", "Questions is not called Context")
 app.toggleNoteInspector()
 verify(app.columns.isInspectorShown && app.inspector.text.contains("Summarize with") && app.inspector.text.contains("Last edited"), "The inspector doesn't show the note's details")
@@ -977,6 +998,30 @@ verify(app.sourceAutosaver?.hasUnsavedChanges == false, "Delete All History kept
 verify(app.currentNoteID == nil && app.preview.string.isEmpty, "Delete All History left the deleted note open")
 spin(1.5)
 verify(try store.notes(in: .all).isEmpty, "A late autosave brought back a deleted note")
+
+// Suggested answers are cards in Context too. Changing an answer the summary used marks it out of date.
+let cardID = try store.createNote().id
+try store.saveSource(cardID, text: "Jamie: Send it Friday.", context: "")
+let cardStart = try store.note(cardID).revisionID
+try store.applySummary(cardID, SummaryResult(summaryJSON: "{}", markdown: "# Cards\n\nSummary", providerID: ProviderID.codex, startedFromRevision: cardStart), keepSourceText: true)
+var cardInterview = InterviewProgress(provider: SummaryProvider.codex.rawValue, sourceRevisionID: try store.note(cardID).sourceRevisionID)
+cardInterview.history = [Clarification(id: "c1", question: ClarificationQuestion(question: "Which Friday?", excerpt: "", options: ["This week", "Next week"]), answer: "This week")]
+cardInterview.finished = true
+try store.saveInterview(cardID, json: cardInterview.json())
+app.library!.sidebar.select(.all)
+app.library!.open(cardID)
+show(.questions, in: app)
+let cards = app.contextPane.answers.groups[0]!
+verify(cards.cards.map(\.title) == ["This week", "Next week", "Other…"] && cards.selection == 0 && app.contextPane.answers.fields[0].isHidden, "Suggested answers don't show as cards with the answer chosen")
+verify(cards.accessibilityRole() == .radioGroup, "VoiceOver doesn't read the cards as a radio group")
+cards.cards[1].performClick(nil)
+verify(try app.flushNote() && InterviewProgress.decode(try store.note(cardID).interviewJSON)?.history[0].answer == "Next week", "Choosing a card didn't change the answer")
+verify(try store.note(cardID).summaryMayBeOutOfDate && app.detail.stringValue.contains("Context changed"), "Changing a used answer didn't mark the summary out of date")
+cards.cards[1].performClick(nil)
+verify(try cards.selection == nil && app.flushNote() && InterviewProgress.decode(try store.note(cardID).interviewJSON)?.history[0].answer == "", "Clicking the chosen card again didn't clear the answer")
+cards.cards[2].performClick(nil)
+verify(!app.contextPane.answers.fields[0].isHidden, "Other… didn't show a text field")
+try capture(app.window, "library-context-cards")
 
 defaults.removePersistentDomain(forName: suite)
 print("Passed \(libraryChecks) library UI checks. In-memory library; no network, model requests or clipboard writes.")

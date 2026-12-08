@@ -15,7 +15,7 @@ final class ContextPane: NSView, NSTextViewDelegate {
 
     let scrollView = EditorScrollView()
     private let stack = NSStackView()
-    let interviewRecord = NSTextField(wrappingLabelWithString: "")
+    let answers = InterviewAnswersView()
     private let divider = NSBox()
     let contextLabel = NSTextField(labelWithString: "Your context")
     let clearButton = NSButton(title: "Clear", target: nil, action: nil)
@@ -42,8 +42,6 @@ final class ContextPane: NSView, NSTextViewDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(stack)
 
-        interviewRecord.isSelectable = true
-        interviewRecord.setAccessibilityLabel("Interview questions and answers")
         divider.boxType = .separator
         contextLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         contextLabel.textColor = .secondaryLabelColor
@@ -74,8 +72,8 @@ final class ContextPane: NSView, NSTextViewDelegate {
         box.documentView = textView
         box.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [interviewRecord, divider, labelRow, box] { stack.addArrangedSubview(view) }
-        stack.setCustomSpacing(40, after: interviewRecord)
+        for view in [answers, divider, labelRow, box] { stack.addArrangedSubview(view) }
+        stack.setCustomSpacing(40, after: answers)
         stack.setCustomSpacing(32, after: divider)
         stack.setCustomSpacing(10, after: labelRow)
 
@@ -92,7 +90,7 @@ final class ContextPane: NSView, NSTextViewDelegate {
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -25),
             boxHeight,
         ])
-        for view in [interviewRecord, divider, labelRow, box] {
+        for view in [answers, divider, labelRow, box] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         setAccessibilityLabel("Context")
@@ -100,11 +98,11 @@ final class ContextPane: NSView, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// Shows a note's Context. With no interview, the context box is all there is.
-    func show(record: NSAttributedString?, context: String, editable: Bool) {
+    func show(interview: InterviewProgress?, context: String, editable: Bool) {
         loading = true
-        interviewRecord.attributedStringValue = record ?? NSAttributedString()
-        interviewRecord.isHidden = record == nil
-        divider.isHidden = record == nil
+        answers.show(interview, editable: editable)
+        answers.isHidden = interview == nil
+        divider.isHidden = interview == nil
         textView.string = context
         textView.undoManager?.removeAllActions()
         textView.isEditable = editable
@@ -156,4 +154,190 @@ final class ContextPane: NSView, NSTextViewDelegate {
 
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
+}
+
+/// A one-line answer field with an in-field clear button (ⓧ) while it has text. Clearing
+/// can be undone.
+final class AnswerField: NSView, NSTextFieldDelegate {
+    let field = NSTextField(string: "")
+    let clearButton = NSButton()
+    var onChange: ((String) -> Void)?
+
+    init(label: String) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.font = .systemFont(ofSize: 15)
+        field.placeholderString = "Your answer"
+        field.bezelStyle = .roundedBezel
+        field.lineBreakMode = .byTruncatingTail
+        field.delegate = self
+        field.setAccessibilityLabel(label)
+        clearButton.translatesAutoresizingMaskIntoConstraints = false
+        clearButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Clear answer")
+        clearButton.isBordered = false
+        clearButton.contentTintColor = .tertiaryLabelColor
+        clearButton.target = self; clearButton.action = #selector(clear)
+        clearButton.setAccessibilityLabel("Clear answer")
+        addSubview(field); addSubview(clearButton)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 34),
+            field.leadingAnchor.constraint(equalTo: leadingAnchor),
+            field.trailingAnchor.constraint(equalTo: trailingAnchor),
+            field.centerYAnchor.constraint(equalTo: centerYAnchor),
+            field.heightAnchor.constraint(equalToConstant: 34),
+            clearButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            clearButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            clearButton.widthAnchor.constraint(equalToConstant: 16),
+            clearButton.heightAnchor.constraint(equalToConstant: 16),
+        ])
+        refresh()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    var text: String {
+        get { field.stringValue }
+        set { field.stringValue = newValue; refresh() }
+    }
+    var isEditable: Bool {
+        get { field.isEditable }
+        set { field.isEditable = newValue; field.isSelectable = true; refresh() }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        refresh()
+        onChange?(field.stringValue)
+    }
+
+    private func refresh() { clearButton.isHidden = field.stringValue.isEmpty || !field.isEditable }
+
+    /// Clears the answer. ⌘Z puts it back, and ⇧⌘Z clears it again.
+    @objc func clear() { set("", actionName: "Clear Answer") }
+
+    private func set(_ value: String, actionName: String) {
+        let old = field.stringValue
+        guard old != value else { return }
+        window?.makeFirstResponder(nil)
+        if let undo = window?.undoManager {
+            undo.registerUndo(withTarget: self) { $0.set(old, actionName: actionName) }
+            undo.setActionName(actionName)
+        }
+        text = value
+        onChange?(value)
+    }
+}
+
+/// The interview in Context: each question with its answer, editable. Suggested answers are
+/// cards; Other… and questions without suggestions take typed text.
+final class InterviewAnswersView: NSStackView {
+    private(set) var progress: InterviewProgress?
+    private(set) var groups: [ChoiceCardGroup?] = []
+    private(set) var fields: [AnswerField] = []
+    /// Called with the interview as changed by the person.
+    var onChange: ((InterviewProgress) -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        orientation = .vertical; alignment = .leading; spacing = 10
+        setAccessibilityLabel("Interview questions and answers")
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Each question as (question, current answer, chosen option).
+    private var items: [(Clarification, String, Int?)] {
+        guard let progress else { return [] }
+        let done = progress.history.map { item -> (Clarification, String, Int?) in
+            let options = item.question.options
+            let chosen = options.firstIndex(of: item.answer) ?? (item.answer.isEmpty || options.isEmpty ? nil : options.count)
+            return (item, item.answer, chosen)
+        }
+        let pending = progress.pending.enumerated().map { index, item -> (Clarification, String, Int?) in
+            let draft = progress.drafts.indices.contains(index) ? progress.drafts[index] : ""
+            let chosen = progress.selectedOptions.indices.contains(index) ? progress.selectedOptions[index] : nil
+            return (item, draft, chosen)
+        }
+        return done + pending
+    }
+
+    func show(_ interview: InterviewProgress?, editable: Bool) {
+        progress = interview
+        arrangedSubviews.forEach { $0.removeFromSuperview() }
+        groups = []; fields = []
+        for (number, (item, answer, chosen)) in items.enumerated() {
+            let question = NSTextField(wrappingLabelWithString: "\(number + 1). \(item.question.question)")
+            question.font = .systemFont(ofSize: 15, weight: .semibold)
+            add(question)
+            if !item.question.excerpt.isEmpty {
+                let excerpt = NSTextField(wrappingLabelWithString: "“\(item.question.excerpt)”")
+                excerpt.font = .systemFont(ofSize: 13); excerpt.textColor = .secondaryLabelColor
+                add(excerpt)
+            }
+            let options = item.question.options
+            let field = AnswerField(label: "Your answer to question \(number + 1): \(item.question.question)")
+            field.text = options.isEmpty || chosen == options.count ? answer : ""
+            field.isEditable = editable
+            field.onChange = { [weak self] text in self?.typed(text, at: number) }
+            if options.isEmpty {
+                groups.append(nil)
+            } else {
+                let group = ChoiceCardGroup(titles: options + ["Other…"], label: "Suggested answers for question \(number + 1)")
+                group.select(chosen)
+                group.isEnabled = editable
+                group.onChange = { [weak self] old, new in self?.chose(new, was: old, at: number) }
+                add(group)
+                groups.append(group)
+                field.isHidden = chosen != options.count
+            }
+            add(field)
+            fields.append(field)
+            if let last = arrangedSubviews.last { setCustomSpacing(28, after: last) }
+        }
+    }
+
+    private func add(_ view: NSView) {
+        addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+    }
+
+    private func typed(_ text: String, at index: Int) { update(index) }
+
+    private func chose(_ new: Int?, was old: Int?, at index: Int) {
+        let count = groups[index]?.cards.count ?? 0
+        fields[index].isHidden = new != count - 1
+        if new == count - 1 { window?.makeFirstResponder(fields[index].field) }
+        update(index)
+        // Choosing a card can be undone, and redone.
+        if let undo = window?.undoManager {
+            undo.registerUndo(withTarget: self) { view in
+                view.groups[index]?.select(old)
+                view.chose(old, was: new, at: index)
+            }
+            undo.setActionName("Change Answer")
+        }
+    }
+
+    /// Writes one answer back into the interview from what the row shows: a submitted answer
+    /// into its history, a pending one into its draft and chosen option.
+    private func update(_ index: Int) {
+        guard var progress else { return }
+        let chosen = groups[index]?.selection
+        let text = fields[index].text
+        if index < progress.history.count {
+            let options = progress.history[index].question.options
+            let answer: String
+            if options.isEmpty { answer = text }
+            else if let chosen, chosen < options.count { answer = options[chosen] }
+            else if chosen == nil { answer = "" }
+            else { answer = text }
+            progress.history[index].answer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            let pendingIndex = index - progress.history.count
+            while progress.drafts.count < progress.pending.count { progress.drafts.append("") }
+            while progress.selectedOptions.count < progress.pending.count { progress.selectedOptions.append(nil) }
+            progress.drafts[pendingIndex] = text
+            progress.selectedOptions[pendingIndex] = chosen
+        }
+        self.progress = progress
+        onChange?(progress)
+    }
 }

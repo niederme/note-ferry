@@ -331,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         paneHeight.priority = .defaultHigh; paneHeight.isActive = true
         contextPane.isHidden = true
         contextPane.onChange = { [weak self] text in self?.contextPaneChanged(text) }
+        contextPane.answers.onChange = { [weak self] progress in self?.contextAnswersChanged(progress) }
         contextSection.orientation = .vertical; contextSection.alignment = .leading; contextSection.spacing = 8
         contextButton.isBordered = false
         contextButton.font = .systemFont(ofSize: 13)
