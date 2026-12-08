@@ -102,6 +102,26 @@ Leave the app open throughout the day if you like. It does not monitor your clip
 
 Closing the window lets processing continue. Quitting cancels it and discards the in-memory transcript, summary, and clipboard backup. The app does not save a transcript library.
 
+## Let agents use Note Ferry
+
+Agents such as Claude Code and Codex can add notes, read summaries and start summaries through Note Ferry's MCP server. It's off until you turn it on, and each app gets only what you allow.
+
+1. Choose **Note Ferry → Automation…** and turn on **Allow other apps to use Note Ferry**.
+2. Choose **Pair an App…**. Note Ferry shows a one-time code that works for 10 minutes. Five wrong codes lock pairing for 15 minutes.
+3. Choose **Copy MCP Config** and paste it into the app's MCP settings. It runs the helper inside Note Ferry (`Note Ferry.app/Contents/Helpers/note-ferry-mcp`) with the code as `NOTE_FERRY_PAIRING_CODE`. For Claude Code you can instead run `claude mcp add note-ferry -e NOTE_FERRY_PAIRING_CODE=<code> -- "<helper path>"`.
+
+The first time the app connects, it trades the code for its own token, kept in the Keychain. Note Ferry lists it under **Paired apps** with the name it reported. That name isn't proof of which app it is.
+
+For each app, every permission is **Off** (refused at once, with no prompt), **Ask Every Time** or **Allowed**:
+
+- Reading titles and summaries, and creating notes, start Allowed. A created note waits in **Ready to Summarize**.
+- Reading source text, context and questions, and reading Format only notes (whose text is their source), start Off. Searches only match text the app may read.
+- Editing, moving and exporting start Off. An edit must name the revision it read, so it can't overwrite a change it hasn't seen. You can undo an agent's edit with **Edit → Undo Agent Edit** in that note.
+- Summarizing with Codex, OpenAI or Claude asks every time until you allow that provider for that app. Allowing one never allows another. Interview questions always wait for you in Note Ferry.
+- You can limit an app to chosen folders. Notes in other folders, and notes in no folder, stay hidden from it.
+
+When something is set to Ask Every Time, Note Ferry asks with **Allow Once** (the default), **Always Allow** and **Don't Allow**. Exports to Apple Notes will always ask. Apps can't delete notes. **Remove…** stops an app at once.
+
 ## Updates
 
 Choose **Note Ferry → Check for Updates…** whenever you want to check. On the second launch, Sparkle asks whether it may check automatically in the background. That choice is yours; automatic installation is off by default. Update checks use a signed feed on GitHub and do not send your text or transcript.

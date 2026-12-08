@@ -637,6 +637,39 @@ verify(try store.note(editID).bodyMarkdown.contains("**Bring** name tags"), "Swi
 verify(try app.isEditingSummary && editor.string == store.note(firstID).bodyMarkdown, "The editor still shows the other note")
 app.library!.open(editID)
 verify(app.isEditingSummary && editor.string.contains("**Bring** name tags"), "Reopening the note didn't show the edit")
+// S37: an agent's edit is one undoable change in the note, open or not.
+let agentSettings = AutomationSettings(defaults: UserDefaults(suiteName: "note-ferry-ui-automation-\(UUID().uuidString)")!, tokens: MemoryTokenStore())
+agentSettings.isEnabled = true
+guard case .paired(let agentID, _) = agentSettings.pair(code: agentSettings.pairing.start()!, reportedName: "Agent") else { fatalError("Agent didn't pair") }
+var agentClient = agentSettings.client(agentID)!
+agentClient.setLevel(.allowed, for: .edit)
+agentSettings.update(agentClient)
+let agent = AutomationMCP(clientID: agentID, settings: agentSettings, host: app)
+func agentUpdate(_ id: UUID, _ markdown: String) throws -> Bool {
+    let request: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "update_note", "arguments": [
+        "id": id.uuidString, "revision": try store.note(id).revisionID!.uuidString, "markdown": markdown]]]
+    let response = try JSONSerialization.jsonObject(with: agent.handle(AutomationMCP.encode(request))!) as! [String: Any]
+    return (response["result"] as? [String: Any])?["isError"] as? Bool == false
+}
+let beforeAgent = editor.string
+verify(try agentUpdate(editID, "# Agent rewrite"), "The agent's edit to the open note was refused")
+verify(try editor.string == "# Agent rewrite" && store.note(editID).bodyMarkdown == "# Agent rewrite", "The agent's edit didn't reach the open editor and the note")
+verify(editor.undoManager?.undoActionName == "Agent Edit", "The agent's edit isn't on the note's Undo")
+spin()
+editor.undoManager?.undo()
+verify(editor.string == beforeAgent, "Undo didn't bring back the text from before the agent's edit")
+verify(app.flushNote(), "Saving after Undo failed")
+verify(try store.note(editID).bodyMarkdown == beforeAgent, "Undoing the agent's edit didn't save")
+let closedBody = try store.note(firstID).bodyMarkdown
+verify(try agentUpdate(firstID, "# Agent edit while closed"), "The agent's edit to a closed note was refused")
+app.library!.open(firstID)
+verify(editor.string == "# Agent edit while closed" && editor.undoManager?.undoActionName == "Agent Edit", "Opening a note an agent edited didn't offer Undo Agent Edit")
+spin()
+editor.undoManager?.undo()
+verify(editor.string == closedBody, "Undo didn't restore the closed note's earlier text")
+verify(app.flushNote(), "Saving after Undo failed")
+verify(try store.note(firstID).bodyMarkdown == closedBody, "Undoing the closed note's agent edit didn't save")
+app.library!.open(editID)
 try capture(app.window, "library-editor")
 // Summarize Again warns before replacing edits; Undo Summarize asks before dropping edits to a new summary.
 var warnedAboutEdits = false

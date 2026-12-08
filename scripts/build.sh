@@ -15,10 +15,19 @@ binaries=()
 for architecture in "${architectures[@]}"; do
     case "$architecture" in arm64|x86_64) ;; *) printf 'Unsupported architecture: %s\n' "$architecture" >&2; exit 1 ;; esac
     binary="$PWD/.build/NoteFerry-$architecture"
-    xcrun swiftc -swift-version 5 -O -target "$architecture-apple-macos14.0" -module-cache-path "$PWD/.build/module-cache" -framework AppKit -F "$SPARKLE_ROOT" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks Sources/Interview.swift Sources/Core.swift Sources/CodexDiscovery.swift Sources/MarkdownFormatter.swift Sources/SummaryMarkdown.swift Sources/NoteCopy.swift Sources/LibraryModel.swift Sources/LibraryStore.swift Sources/Autosave.swift Sources/LocalSummarizer.swift Sources/ProviderSettings.swift Sources/HistorySettings.swift Sources/HistoryChoiceWindow.swift Sources/LibraryWindow.swift Sources/AppLibrary.swift Sources/AppNoteStates.swift Sources/AppSummaryRuns.swift Sources/AppSummaryEditor.swift Sources/LiveMarkdown.swift Sources/SettingsWindow.swift Sources/ClaudeRunner.swift Sources/InterviewWindow.swift Sources/main.swift -o "$binary"
+    xcrun swiftc -swift-version 5 -O -target "$architecture-apple-macos14.0" -module-cache-path "$PWD/.build/module-cache" -framework AppKit -F "$SPARKLE_ROOT" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks Sources/Interview.swift Sources/Core.swift Sources/CodexDiscovery.swift Sources/MarkdownFormatter.swift Sources/SummaryMarkdown.swift Sources/NoteCopy.swift Sources/LibraryModel.swift Sources/LibraryStore.swift Sources/Autosave.swift Sources/LocalSummarizer.swift Sources/ProviderSettings.swift Sources/HistorySettings.swift Sources/HistoryChoiceWindow.swift Sources/LibraryWindow.swift Sources/AppLibrary.swift Sources/AppNoteStates.swift Sources/AppSummaryRuns.swift Sources/AppSummaryEditor.swift Sources/LiveMarkdown.swift Sources/SettingsWindow.swift Sources/Automation.swift Sources/AutomationMCP.swift Sources/AutomationWire.swift Sources/AutomationServer.swift Sources/AppAutomation.swift Sources/AutomationWindow.swift Sources/ClaudeRunner.swift Sources/InterviewWindow.swift Sources/main.swift -o "$binary"
     binaries+=("$binary")
 done
 xcrun lipo -create "${binaries[@]}" -output "$APP/Contents/MacOS/Note Ferry"
+# The MCP helper agents launch (S33). It only forwards to the running app.
+helpers=()
+for architecture in "${architectures[@]}"; do
+    helper="$PWD/.build/note-ferry-mcp-$architecture"
+    xcrun swiftc -swift-version 5 -O -target "$architecture-apple-macos14.0" -module-cache-path "$PWD/.build/module-cache" Sources/AutomationWire.swift Helper/main.swift -o "$helper"
+    helpers+=("$helper")
+done
+mkdir -p "$APP/Contents/Helpers"
+xcrun lipo -create "${helpers[@]}" -output "$APP/Contents/Helpers/note-ferry-mcp"
 cp Resources/SummaryPrompt.txt Resources/Summary.schema.json Resources/Interview.schema.json "$APP/Contents/Resources/"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp Resources/Sparkle.LICENSE "$APP/Contents/Resources/Sparkle.LICENSE"
@@ -40,6 +49,7 @@ codesign "${SIGN_ARGS[@]}" --preserve-metadata=entitlements "$FRAMEWORK/Versions
 codesign "${SIGN_ARGS[@]}" "$FRAMEWORK/Versions/B/Autoupdate"
 codesign "${SIGN_ARGS[@]}" "$FRAMEWORK/Versions/B/Updater.app"
 codesign "${SIGN_ARGS[@]}" "$FRAMEWORK"
+codesign "${SIGN_ARGS[@]}" --identifier me.nieder.note-ferry.mcp "$APP/Contents/Helpers/note-ferry-mcp"
 codesign "${SIGN_ARGS[@]}" "$APP"
 codesign --verify --deep --strict "$APP"
 printf 'Built %s\n' "$APP"

@@ -46,6 +46,7 @@ extension AppDelegate {
         resultMarkdown = note.bodyMarkdown
         rich = nil  // Rendered from the Markdown when copied.
         summaryEditor.load(note.bodyMarkdown)
+        replayAgentEdit(for: note)
         summaryEditor.textView.setAccessibilityLabel(note.kind == .format ? "Formatted text" : "Summary")
         preview.enclosingScrollView?.isHidden = true
         summaryEditor.scrollView.isHidden = false

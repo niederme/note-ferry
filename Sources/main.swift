@@ -164,6 +164,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     /// The note whose saved summary the result on screen is. Only then may the editor load it, so a
     /// result that's showing but not yet saved is never swapped for the note's older body.
     var savedResultNoteID: UUID?
+    /// The local MCP server, running while automation is on (S33).
+    var automationServer: AutomationServer?
+    lazy var automationWindow = AutomationWindow(settings: .shared, folders: { [weak self] in (try? self?.libraryStore?.folders()) ?? [] })
+    /// Agent edits to notes that weren't in the editor, so opening the note can still undo them (S37).
+    var pendingAgentEdits: [UUID: PendingAgentEdit] = [:]
     var autosaveFailing = false
     var summaryUndo: SummaryUndo?
     var summaryTarget: SummaryTarget?
@@ -201,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeMenu()
+        defer { configureAutomation() }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 880), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = isDevelopmentBuild ? "Note Ferry (Development)" : "Note Ferry"
         if let screen = window.screen ?? NSScreen.main {
@@ -434,6 +440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         appMenu.addItem(withTitle: "About Note Ferry", action: #selector(about), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "").target = updaterController
         appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(withTitle: "Automation…", action: #selector(openAutomation), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Note Ferry", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -1269,6 +1276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         flushNote() ? .terminateNow : .terminateCancel
     }
     func applicationWillTerminate(_ notification: Notification) {
+        automationServer?.stop()
         interview?.stop(); runner?.cancel(); claudeRunner?.cancel(); localTask?.cancel()
         try? sourceAutosaver?.flush()
         try? bodyAutosaver?.flush()

@@ -7,6 +7,7 @@ fileGroups:
   - Resources/AppIcon.svg
   - Resources/Info.plist
   - Tests
+  - Helper
   - scripts
   - docs
   - README.md
