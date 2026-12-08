@@ -98,6 +98,8 @@ extension AppDelegate: AutomationHost {
         guard canSwitchNotes, !isRunningSummary, !showingQuestions else {
             throw AutomationError.refused("Note Ferry is busy with another summary or questions. Try again when it’s done.")
         }
+        // The person's pending edits save first, so a summary they just edited counts as edited.
+        try automationPrepare(noteID: noteID)
         if let note = try? libraryStore?.note(noteID), note.isEditedSinceGenerated {
             throw AutomationError.refused("This note’s summary has the person’s edits. They can choose Summarize Again in Note Ferry to replace them.")
         }

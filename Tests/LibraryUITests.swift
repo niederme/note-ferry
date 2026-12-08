@@ -712,6 +712,23 @@ verify(!app.isRunningSummary && app.run == nil && app.mode != .processing, "A re
 app.selectedProvider = providerBeforeAgent
 app.library!.open(editID)
 try store.deleteNoteNow(interviewedID)
+// An edit still waiting to autosave counts: the agent can't summarize over it.
+let bodyBeforePendingCheck = try store.note(editID).bodyMarkdown
+try store.revertToGenerated(editID)
+app.library!.open(firstID)
+app.library!.open(editID)
+verify(try !store.note(editID).isEditedSinceGenerated && app.isEditingSummary, "The note should start unedited")
+app.selectedProvider = .apple
+append("\n\nJust typed, not saved yet", to: editor)
+verify(app.bodyAutosaver?.hasUnsavedChanges == true, "The edit should still be waiting to save")
+let pendingRequest: [String: Any] = ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "summarize_note", "arguments": ["id": editID.uuidString]]]
+let pendingResponse = try JSONSerialization.jsonObject(with: agent.handle(AutomationMCP.encode(pendingRequest))!) as! [String: Any]
+verify((pendingResponse["result"] as? [String: Any])?["isError"] as? Bool == true && !app.isRunningSummary, "An agent summarized over an edit that hadn't autosaved yet")
+verify(try store.note(editID).bodyMarkdown.hasSuffix("Just typed, not saved yet") && editor.string.hasSuffix("Just typed, not saved yet"), "The pending edit was lost")
+app.selectedProvider = providerBeforeAgent
+app.library!.open(firstID)
+try store.saveBody(editID, markdown: bodyBeforePendingCheck)
+app.library!.open(editID)
 try capture(app.window, "library-editor")
 // Summarize Again warns before replacing edits; Undo Summarize asks before dropping edits to a new summary.
 var warnedAboutEdits = false
