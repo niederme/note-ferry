@@ -361,10 +361,24 @@ extension AppDelegate {
     // MARK: State switch
 
     @objc func showNoteView(_ sender: NSSegmentedControl) {
-        guard currentNoteID != nil, canSwitchNotes, noteStates.indices.contains(sender.selectedSegment), flushNote() else {
+        guard noteStates.indices.contains(sender.selectedSegment) else { refreshLibraryControls(); return }
+        showNoteState(noteStates[sender.selectedSegment])
+    }
+
+    /// View > Show Source, Show Context and Show Summary (⌘1, ⌘2, ⌘3), in that order.
+    static let menuNoteStates: [NoteState] = [.source, .questions, .summary]
+
+    @objc func showNoteViewFromMenu(_ sender: NSMenuItem) {
+        guard Self.menuNoteStates.indices.contains(sender.tag) else { return }
+        showNoteState(Self.menuNoteStates[sender.tag])
+    }
+
+    /// Switches the open note's view, from the toolbar or the View menu. The note's pending
+    /// edits are saved first; nothing changes when they can't be.
+    func showNoteState(_ state: NoteState) {
+        guard currentNoteID != nil, canSwitchNotes, noteStates.contains(state), flushNote() else {
             refreshLibraryControls(); return
         }
-        let state = noteStates[sender.selectedSegment]
         loadOpenNote(state: state)
         // The caret shows the summary takes typing.
         if state == .summary, isEditingSummary {

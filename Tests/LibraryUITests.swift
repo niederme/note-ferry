@@ -449,6 +449,40 @@ show(.questions, in: app)
 verify(app.noteActionButton.isHidden && app.primaryButton.title == "Summarize Again", "A finished interview still offers to continue")
 show(.summary, in: app)
 
+// View > Show Source, Show Context and Show Summary work with the switcher removed from the toolbar.
+let switcherIndex = app.libraryToolbar.items.firstIndex { $0.itemIdentifier == .noteView }!
+app.libraryToolbar.removeItem(at: switcherIndex)
+verify(!app.libraryToolbar.items.contains { $0.itemIdentifier == .noteView }, "The switcher couldn't be removed from the toolbar")
+let viewMenuItems = NSApp.mainMenu!.items.first { $0.title == "View" }!.submenu!.items
+func viewItem(_ key: String) -> NSMenuItem { viewMenuItems.first { $0.keyEquivalent == key && $0.action == #selector(AppDelegate.showNoteViewFromMenu(_:)) }! }
+verify(viewItem("1").title == "Show Source" && viewItem("2").title == "Show Context" && viewItem("3").title == "Show Summary", "The View menu doesn't list the note's views with ⌘1, ⌘2 and ⌘3")
+verify(app.validateMenuItem(viewItem("3")) && viewItem("3").state == .on && viewItem("1").state == .off, "The View menu doesn't mark the view showing")
+verify(app.validateMenuItem(viewItem("1")) && app.validateMenuItem(viewItem("2")), "A view the note has is disabled in the View menu")
+// A pending summary edit survives a menu switch.
+let bodyBeforeMenu = app.summaryEditor.textView.string
+app.summaryEditor.textView.window?.makeFirstResponder(app.summaryEditor.textView)
+app.summaryEditor.textView.setSelectedRange(NSRange(location: (bodyBeforeMenu as NSString).length, length: 0))
+app.summaryEditor.textView.insertText("\n\nMenu edit", replacementRange: app.summaryEditor.textView.selectedRange())
+verify(app.bodyAutosaver?.hasUnsavedChanges == true, "The summary edit wasn't pending")
+app.showNoteViewFromMenu(viewItem("1"))
+verify(app.mode == .input && !app.showingQuestions && app.preview.string.hasPrefix("Jamie:"), "View > Show Source didn't show the source")
+verify(try store.note(askedID).bodyMarkdown.hasSuffix("Menu edit"), "A pending summary edit was lost switching from the View menu")
+app.showNoteViewFromMenu(viewItem("2"))
+verify(app.showingQuestions, "View > Show Context didn't show Context")
+app.showNoteViewFromMenu(viewItem("3"))
+verify(app.mode == .result && !app.summaryEditor.scrollView.isHidden && app.window.firstResponder === app.summaryEditor.textView, "View > Show Summary didn't show the summary with the caret in it")
+app.summaryEditor.textView.selectAll(nil)
+app.summaryEditor.textView.insertText(bodyBeforeMenu, replacementRange: app.summaryEditor.textView.selectedRange())
+verify(try app.flushNote() && store.note(askedID).bodyMarkdown == bodyBeforeMenu, "The summary didn't go back after the menu check")
+try store.revertToGenerated(askedID)
+app.loadOpenNote(state: .summary)
+// Without a summary, Show Summary is unavailable.
+app.newNote()
+verify(!app.validateMenuItem(viewItem("3")) && !app.validateMenuItem(viewItem("2")), "View menu offers views a new note doesn't have")
+app.library!.open(askedID)
+app.libraryToolbar.insertItem(withItemIdentifier: .noteView, at: switcherIndex)
+verify(app.libraryToolbar.items.contains { $0.itemIdentifier == .noteView }, "The switcher didn't go back in the toolbar")
+
 // Details shows the date and where it came from, summarizer, model, tokens, time and Apple Notes.
 verify(app.window.firstResponder === app.summaryEditor.textView, "Switching to the summary didn't put the caret in it")
 let summaryPage = app.summaryEditor.scrollView

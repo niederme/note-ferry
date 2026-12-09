@@ -520,6 +520,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         sidebar.keyEquivalentModifierMask = [.command, .control]
         let inspectorItem = viewMenu.addItem(withTitle: "Show Inspector", action: #selector(toggleNoteInspector), keyEquivalent: "i")
         inspectorItem.target = self; inspectorItem.keyEquivalentModifierMask = [.command, .option]
+        // The note's views, also in the toolbar's switcher, which can be removed from the toolbar.
+        viewMenu.addItem(.separator())
+        for (index, title) in ["Show Source", "Show Context", "Show Summary"].enumerated() {
+            let item = viewMenu.addItem(withTitle: title, action: #selector(showNoteViewFromMenu(_:)), keyEquivalent: "\(index + 1)")
+            item.target = self; item.tag = index
+        }
         viewItem.submenu = viewMenu; menu.addItem(viewItem)
         let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: ""), windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -552,6 +558,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             // ⌘⌫ in a text editor deletes text, never the note.
             if let editor = window.firstResponder as? NSTextView, editor.isEditable { return false }
             return library != nil && currentNoteID != nil && canSwitchNotes
+        case #selector(showNoteViewFromMenu(_:)):
+            let state = AppDelegate.menuNoteStates[item.tag]
+            if state == .summary { item.title = openedNote?.kind == .format ? "Show Formatted Text" : "Show Summary" }
+            let current: NoteState = showingQuestions ? .questions : (mode == .result ? .summary : .source)
+            item.state = library != nil && currentNoteID != nil && current == state ? .on : .off
+            return library != nil && currentNoteID != nil && canSwitchNotes && noteStates.contains(state)
         case #selector(toggleNoteInspector):
             item.title = columns.isInspectorShown ? "Hide Inspector" : "Show Inspector"
             return library != nil
@@ -561,7 +573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         case #selector(copyContext): return mode == .result && !resultContext.isEmpty && operation != .format
         case #selector(restoreClipboard): return mode == .result && snapshot != nil && lastWrite == NSPasteboard.general.changeCount
         case #selector(toggleContext):
-            item.title = contextExpanded ? "Hide Context" : "Show Context"
+            item.title = contextExpanded ? "Hide Context Field" : "Show Context Field"
             return mode != .processing && !contextSection.isHidden
         default: return true
         }
