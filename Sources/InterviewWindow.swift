@@ -70,7 +70,7 @@ private final class InterviewAnswerTextView: NSTextView {
     override func insertBacktab(_ sender: Any?) { moveFocus?(false) }
 }
 
-private final class InterviewChoiceButton: NSButton {
+private final class InterviewChoiceButton: ChoiceCardButton {
     var moveFocus: ((Bool) -> Void)?
     var moveChoice: ((Int) -> Void)?
     override var acceptsFirstResponder: Bool { isEnabled }
@@ -299,20 +299,14 @@ final class InterviewWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
             var heights: [NSLayoutConstraint] = []
             if !item.question.options.isEmpty {
                 let choices = NSStackView()
-                choices.orientation = .vertical; choices.alignment = .leading; choices.spacing = 6
+                choices.orientation = .vertical; choices.alignment = .leading; choices.spacing = ChoiceCardButton.spacing
+                choices.setAccessibilityRole(.radioGroup)
                 choices.setAccessibilityLabel("Suggested answers for question \(index + 1)")
                 content.addArrangedSubview(choices)
                 choices.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -12).isActive = true
                 content.setCustomSpacing(10, after: choices)
-                for title in item.question.options + ["Something else"] {
+                for title in item.question.options + ["Other…"] {
                     let button = InterviewChoiceButton(title: title, target: self, action: #selector(optionChosen(_:)))
-                    button.setButtonType(.radio)
-                    button.font = .systemFont(ofSize: 14)
-                    button.alignment = .left
-                    button.cell?.wraps = true
-                    button.cell?.isScrollable = false
-                    button.cell?.lineBreakMode = .byWordWrapping
-                    button.state = .off
                     button.moveFocus = { [weak self] forward in
                         guard let self, !self.busy else { return }
                         if forward, self.selectedOptions[index] == item.question.options.count {
@@ -327,7 +321,7 @@ final class InterviewWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
                     }
                     choices.addArrangedSubview(button)
                     button.widthAnchor.constraint(equalTo: choices.widthAnchor).isActive = true
-                    let height = button.heightAnchor.constraint(equalToConstant: 22)
+                    let height = button.heightAnchor.constraint(equalToConstant: ChoiceCardButton.minimumHeight)
                     height.isActive = true
                     buttons.append(button); heights.append(height)
                 }
@@ -427,9 +421,7 @@ final class InterviewWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let width = max(100, content.bounds.width - 36)
         for (buttons, heights) in zip(choiceButtons, choiceHeights) {
             for (button, height) in zip(buttons, heights) {
-                let title = NSAttributedString(string: button.title, attributes: [.font: button.font!])
-                let bounds = title.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
-                height.constant = max(22, ceil(bounds.height) + 4)
+                height.constant = ChoiceCardButton.height(for: button.title, font: button.font!, width: width)
             }
         }
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -453,9 +445,11 @@ final class InterviewWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard !busy, let index = choiceButtons.firstIndex(where: { $0.contains(where: { $0 === sender }) }),
               session.pending.indices.contains(index),
               let option = choiceButtons[index].firstIndex(where: { $0 === sender }) else { return }
-        selectedOptions[index] = option
-        for button in choiceButtons[index] { button.state = button === sender ? .on : .off }
-        let custom = option == session.pending[index].question.options.count
+        // Clicking the chosen card again leaves the question unanswered.
+        let chosen: Int? = selectedOptions[index] == option ? nil : option
+        selectedOptions[index] = chosen
+        for (i, button) in choiceButtons[index].enumerated() { button.state = i == chosen ? .on : .off }
+        let custom = chosen == session.pending[index].question.options.count
         answerFields[index].enclosingScrollView?.isHidden = !custom
         updateKeyLoop()
         panel.contentView?.layoutSubtreeIfNeeded()

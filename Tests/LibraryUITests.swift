@@ -132,8 +132,10 @@ verify(first.providerID == ProviderID.codex && first.usageJSON?.contains("\"inpu
 verify(first.meetingDate != nil, "Summarizing didn't date the note")
 verify(app.library!.list.rows.count == 1 && first.listTitle == "Launch planning", "The list title isn't the summary title")
 verify(try store.notes(in: .readyToSummarize).isEmpty, "A summarized note is still ready to summarize")
-verify(!app.noteViewPicker.isHidden && app.noteStates == [.source, .summary] && app.noteStates[app.noteViewPicker.selectedSegment] == .summary, "Source/Summary switch is missing")
-verify(app.noteViewPicker.label(forSegment: 0) == "Source" && app.noteViewPicker.label(forSegment: 1) == "Summary", "The switch isn't in Source, Summary order")
+verify(!app.noteViewPicker.isHidden && app.noteStates == [.source, .questions, .summary] && app.noteStates[app.noteViewPicker.selectedSegment] == .summary, "Source/Context/Summary switch is missing")
+verify(app.noteViewPicker.label(forSegment: 0) == "Source" && app.noteViewPicker.label(forSegment: 1) == "Context" && app.noteViewPicker.label(forSegment: 2) == "Summary", "The switch isn't in Source, Context, Summary order")
+verify(app.contextSection.isHidden, "The old context field still shows with history on")
+
 let undoItem = NSMenuItem(title: "Undo Summarize", action: #selector(AppDelegate.undoSummarize), keyEquivalent: "")
 verify(app.validateMenuItem(undoItem), "Undo Summarize is unavailable after a summary")
 
@@ -145,8 +147,32 @@ try app.sourceAutosaver?.flush()
 verify(try store.note(firstID).summaryMayBeOutOfDate, "Editing the source didn't mark the summary out of date")
 verify(!app.validateMenuItem(undoItem), "Undo Summarize offered after the source changed")
 show(.summary, in: app)
-verify(app.mode == .result && app.detail.stringValue.contains("source changed"), "The summary doesn't say it may be out of date")
+verify(app.mode == .result && app.detail.stringValue.contains("changed after this summary"), "The summary doesn't say it may be out of date")
 try capture(app.window, "library-summary")
+
+// Context: with no interview, just the note's own context, editable and saved on its own.
+show(.questions, in: app)
+verify(!app.contextPane.isHidden && app.preview.enclosingScrollView!.isHidden && app.summaryEditor.scrollView.isHidden, "Context doesn't show its own view")
+verify(app.contextPane.answers.isHidden && app.contextPane.textView.string == "NOVA is our scheduling project." && app.contextPane.textView.isEditable, "Context doesn't hold the note's context")
+verify(app.contextPane.textView.placeholder == ContextPane.placeholder, "The context box has no placeholder")
+verify(app.primaryButton.title == "Summarize Again", "Context offers the wrong main action")
+type("NOVA is our scheduling project. Alex leads pricing.", into: app.contextPane.textView)
+verify(app.contextAutosaver?.hasUnsavedChanges == true && app.contextEditor.string.hasSuffix("Alex leads pricing."), "Context edits aren't queued or kept for the next run")
+verify(app.flushNote(), "Context didn't save")
+verify(try store.note(firstID).contextText.hasSuffix("Alex leads pricing.") && (store.source(for: firstID)?.text ?? "").hasPrefix("Jamie:"), "Saving context changed the source or missed the context")
+verify(try store.note(firstID).summaryMayBeOutOfDate && app.detail.stringValue.contains("Context changed"), "Changing context doesn't mark the summary out of date")
+verify(!app.contextPane.clearButton.isHidden, "Clear doesn't show with text in the box")
+let contextUndo = app.contextPane.textView.undoManager!
+while contextUndo.groupingLevel > 0 { contextUndo.endUndoGrouping() }
+contextUndo.groupsByEvent = false
+contextUndo.removeAllActions()
+contextUndo.beginUndoGrouping(); app.contextPane.clearContext(); contextUndo.endUndoGrouping()
+verify(app.contextPane.textView.string.isEmpty && app.contextPane.clearButton.isHidden, "Clear left text")
+contextUndo.undo(); contextUndo.groupsByEvent = true
+verify(app.contextPane.textView.string.hasSuffix("Alex leads pricing."), "Undo didn't bring cleared context back")
+verify(app.flushNote(), "Context didn't save after undo")
+show(.summary, in: app)
+verify(app.contextPane.isHidden && !app.summaryEditor.scrollView.isHidden, "Leaving Context kept its view")
 
 // ⌘N starts an empty note that isn't saved until it has text.
 app.newNote()
@@ -247,11 +273,12 @@ app.prepareLibrarySummary(date: app.summaryDate!)
 app.display(summary)
 app.recordLibrarySummary(summary, usage: nil)
 verify(try store.source(for: fourthID) == nil && !(try store.note(fourthID).hasSource), "Keep source text off kept the source")
-verify(app.noteViewPicker.isHidden, "Source switch shows with no source kept")
+verify(app.noteStates == [.questions, .summary], "With no source kept, the switch offers Source")
 app.library!.sidebar.select(.recentlyDeleted)
 verify(app.library!.list.rows.contains { if case .source(let source, _) = $0 { return source.noteID == fourthID }; return false }, "The discarded source isn't in Recently Deleted")
 app.undoSummarize()
 verify(try store.source(for: fourthID)?.text == "Riley: Budget review moved to Friday.", "Undo Summarize didn't bring the source back")
+verify(!app.canRedoSummary, "Redo Summarize is offered after an undo that brought a source back")
 history.keepSourceText = true
 
 // Put Back saves the open note's pending edit first, so it can't overwrite the source put back.
@@ -342,6 +369,13 @@ app.recordLibrarySummary(summary, usage: nil)
 verify(try store.note(kindID).kind == .summary, "Summarizing a formatted note left it as Format Only")
 app.undoSummarize()
 verify(try store.note(kindID).kind == .format, "Undo Summarize didn't restore Format Only")
+let redoItem = NSMenuItem(title: "Redo Summarize", action: #selector(AppDelegate.redoSummarize), keyEquivalent: "")
+verify(app.validateMenuItem(redoItem), "Redo Summarize isn't offered after Undo Summarize")
+app.redoSummarize()
+verify(try store.note(kindID).kind == .summary && store.note(kindID).bodyMarkdown.contains("Launch planning") && app.mode == .result, "Redo Summarize didn't put the summary back")
+verify(app.canUndoSummary && !app.canRedoSummary, "After Redo, Undo Summarize isn't offered again")
+app.undoSummarize()
+verify(try store.note(kindID).kind == .format, "Undo after Redo didn't restore Format Only")
 app.loadOpenNote(preferSource: true)
 app.operation = .claude
 app.raw = app.preview.string
@@ -379,7 +413,29 @@ app.library!.open(firstID)
 app.library!.open(askedID)
 verify(app.showingQuestions && app.noteStates == [.source, .questions], "An unfinished interview didn't open in the Questions state")
 verify(app.noteStates[app.noteViewPicker.selectedSegment] == .questions && !app.noteViewPicker.isHidden, "The switch doesn't show Questions")
-verify(app.noteViewPicker.label(forSegment: app.noteViewPicker.selectedSegment) == "Context" && app.sourceLabel.stringValue == "Context · Read only", "Questions isn't called Context")
+verify(!app.contextPane.isHidden && !app.contextPane.answers.isHidden && app.contextPane.answers.fields.map(\.text) == ["NOVA", "", ""], "Context doesn't show the interview first")
+// Answers can be edited in Context, submitted and pending alike, and clearing one can be undone.
+let pendingField = app.contextPane.answers.fields[2]
+pendingField.field.stringValue = "Alex leads pricing"
+pendingField.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: pendingField.field))
+verify(!pendingField.clearButton.isHidden, "An answer with text has no clear button")
+verify(try app.flushNote() && InterviewProgress.decode(try store.note(askedID).interviewJSON)?.drafts == ["Alex leads pricing"], "A pending answer edited in Context wasn't saved")
+let answerUndo = app.window.undoManager!
+while answerUndo.groupingLevel > 0 { answerUndo.endUndoGrouping() }
+answerUndo.groupsByEvent = false
+answerUndo.removeAllActions()
+answerUndo.beginUndoGrouping(); app.contextPane.answers.fields[0].clear(); answerUndo.endUndoGrouping()
+verify(try app.flushNote() && InterviewProgress.decode(try store.note(askedID).interviewJSON)?.history[0].answer == "", "Clearing a submitted answer wasn't saved")
+answerUndo.undo()
+verify(try app.contextPane.answers.fields[0].text == "NOVA" && app.flushNote() && InterviewProgress.decode(try store.note(askedID).interviewJSON)?.history[0].answer == "NOVA", "Undo didn't bring the cleared answer back")
+answerUndo.redo()
+verify(app.contextPane.answers.fields[0].text.isEmpty, "Redo didn't clear the answer again")
+answerUndo.undo()
+answerUndo.groupsByEvent = true
+pendingField.field.stringValue = ""
+pendingField.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: pendingField.field))
+verify(try app.flushNote() && InterviewProgress.decode(try store.note(askedID).interviewJSON) == asked, "Context edits didn't restore the interview")
+verify(app.noteViewPicker.label(forSegment: app.noteViewPicker.selectedSegment) == "Context" && app.sourceLabel.stringValue == "Context", "Questions is not called Context")
 app.toggleNoteInspector()
 verify(app.columns.isInspectorShown && app.inspector.text.contains("Summarize with") && app.inspector.text.contains("Last edited"), "The inspector doesn't show the note's details")
 verify(!app.inspector.providerPicker.isEnabled, "The inspector's summarizer can change while Context shows")
@@ -548,6 +604,10 @@ let runID = app.currentNoteID!
 let clipboardBefore = NSPasteboard.general.changeCount
 var token = startRun(app, on: runID)
 verify(app.isRunningSummary && app.mode == .processing && app.library!.canSwitchNotes(), "Notes can't be switched while a summary runs")
+let runRow = app.library!.list.rows.firstIndex { if case .note(let note, _) = $0 { return note.id == runID }; return false }!
+let runCell = app.library!.list.tableView(app.library!.list.table, viewFor: nil, row: runRow)!
+verify(runCell.accessibilityLabel()?.hasSuffix("summarizing") == true, "The running note's row doesn't say it's summarizing")
+verify(app.spinner.controlSize == .small && !(app.spinner.contentFilters.isEmpty), "The running bar isn't the small gray one")
 app.library!.open(firstID)
 verify(app.currentNoteID == firstID && app.mode != .processing && app.isRunningSummary, "Opening another note stopped or kept showing the run")
 verify(app.spinner.isHidden && app.cancelButton.isHidden, "The other note shows the run's progress")
@@ -938,6 +998,152 @@ verify(app.sourceAutosaver?.hasUnsavedChanges == false, "Delete All History kept
 verify(app.currentNoteID == nil && app.preview.string.isEmpty, "Delete All History left the deleted note open")
 spin(1.5)
 verify(try store.notes(in: .all).isEmpty, "A late autosave brought back a deleted note")
+
+// Suggested answers are cards in Context too. Changing an answer the summary used marks it out of date.
+let cardID = try store.createNote().id
+try store.saveSource(cardID, text: "Jamie: Send it Friday. Priya books the venue, Sam owns the budget review, and Lee confirms the delivery address before the call.", context: "")
+let cardStart = try store.note(cardID).revisionID
+try store.applySummary(cardID, SummaryResult(summaryJSON: "{}", markdown: "# Cards\n\nSummary", providerID: ProviderID.codex, startedFromRevision: cardStart), keepSourceText: true)
+var cardInterview = InterviewProgress(provider: SummaryProvider.codex.rawValue, sourceRevisionID: try store.note(cardID).sourceRevisionID)
+cardInterview.history = [Clarification(id: "c1", question: ClarificationQuestion(question: "Which Friday?", excerpt: "", options: ["This week", "Next week"]), answer: "This week")]
+cardInterview.finished = true
+try store.saveInterview(cardID, json: cardInterview.json())
+app.library!.sidebar.select(.all)
+app.library!.open(cardID)
+show(.questions, in: app)
+let cards = app.contextPane.answers.groups[0]!
+verify(cards.cards.map(\.title) == ["This week", "Next week", "Other…"] && cards.selection == 0 && app.contextPane.answers.fields[0].isHidden, "Suggested answers don't show as cards with the answer chosen")
+verify(cards.accessibilityRole() == .radioGroup, "VoiceOver doesn't read the cards as a radio group")
+cards.cards[1].performClick(nil)
+verify(try app.flushNote() && InterviewProgress.decode(try store.note(cardID).interviewJSON)?.history[0].answer == "Next week", "Choosing a card didn't change the answer")
+verify(try store.note(cardID).summaryMayBeOutOfDate && app.detail.stringValue.contains("Context changed"), "Changing a used answer didn't mark the summary out of date")
+cards.cards[1].performClick(nil)
+verify(try cards.selection == nil && app.flushNote() && InterviewProgress.decode(try store.note(cardID).interviewJSON)?.history[0].answer == "", "Clicking the chosen card again didn't clear the answer")
+cards.cards[2].performClick(nil)
+verify(!app.contextPane.answers.fields[0].isHidden, "Other… didn't show a text field")
+try capture(app.window, "library-context-cards")
+
+// Summarize Again from Context sends the answers as edited there, without asking about the source (PR 50 review P1).
+let otherField = app.contextPane.answers.fields[0]
+otherField.field.stringValue = "The Friday after next"
+otherField.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: otherField.field))
+var startedWith: [Clarification]?
+var startCount = 0
+app.summaryStarter = { _, _, clarifications in startedWith = clarifications; startCount += 1 }
+var askedAboutCardSource = false
+app.askInterviewSourceChanged = { askedAboutCardSource = true; return .cancel }
+verify(app.primaryButton.title == "Summarize Again", "A finished interview doesn't offer Summarize Again in Context")
+app.questionsPrimaryAction()
+verify(!askedAboutCardSource, "Summarize Again asked about the source after only an answer changed")
+verify(startedWith?.map(\.answer) == ["The Friday after next"] && app.interview == nil, "Summarize Again didn't send the answer edited in Context")
+// After a real source edit it asks first, and Cancel starts nothing.
+try store.saveSource(cardID, text: "Jamie: Send it the Friday after next. Priya books the venue, Sam owns the budget review, and Lee confirms the delivery address before the call.", context: "")
+app.library!.open(cardID)
+show(.questions, in: app)
+startedWith = nil
+app.questionsPrimaryAction()
+verify(askedAboutCardSource && startedWith == nil, "Summarize Again used answers about an older source without asking")
+app.askInterviewSourceChanged = { .carryOn }
+app.library!.open(cardID)
+show(.questions, in: app)
+app.questionsPrimaryAction()
+verify(startedWith?.map(\.answer) == ["The Friday after next"], "Carry On didn't use the saved answers")
+app.askInterviewSourceChanged = AppDelegate.askInterviewSourceChanged
+
+// A first answer typed just before Summarize With These Answers is used, not skipped and erased (review P1).
+let typedID = try store.createNote().id
+try store.saveSource(typedID, text: "Jamie: Send it Friday. Alex reviews it first. Priya books the venue, Sam owns the budget review, and Lee confirms the delivery address before the call.", context: "")
+var typedInterview = InterviewProgress(provider: SummaryProvider.codex.rawValue, sourceRevisionID: try store.note(typedID).sourceRevisionID)
+typedInterview.pending = [waiting]; typedInterview.drafts = [""]; typedInterview.selectedOptions = [nil]
+try store.saveInterview(typedID, json: typedInterview.json())
+app.library!.open(typedID)
+verify(app.showingQuestions && app.noteActionButton.title == "Skip Questions", "The new interview doesn't start at Skip Questions")
+let firstAnswer = app.contextPane.answers.fields[0]
+// A save that fails stops the run, and the typed answer stays.
+let workingSaver = app.interviewAutosaver
+app.interviewAutosaver = Autosaver<InterviewDraft>(save: { _ in throw LibraryError.tooLarge })
+firstAnswer.field.stringValue = "Alex leads pricing"
+firstAnswer.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: firstAnswer.field))
+verify(app.noteActionButton.title == "Summarize With These Answers", "The bottom bar went by the saved answers, not the one just typed")
+startedWith = nil; startCount = 0
+app.askAboutFailedSave = { _ in .copyText }
+app.noteAction()
+verify(startCount == 0 && app.showingQuestions, "A run started though the typed answer couldn't be saved")
+verify(try app.interviewAutosaver?.hasUnsavedChanges == true && InterviewProgress.decode(store.note(typedID).interviewJSON) == typedInterview, "A failed answer save lost the answer or changed the note")
+app.askAboutFailedSave = { _ in .discardChanges }
+app.interviewAutosaver = workingSaver
+firstAnswer.field.stringValue = "Alex leads pricing."
+firstAnswer.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: firstAnswer.field))
+verify(app.interviewAutosaver?.hasUnsavedChanges == true, "The answer saved before the click, so this doesn't test a pending one")
+app.noteAction()
+verify(startedWith?.map(\.answer) == ["Alex leads pricing."], "The answer typed just before the click was skipped")
+verify(try InterviewProgress.decode(store.note(typedID).interviewJSON)?.history.map(\.answer) == ["Alex leads pricing."], "The answer typed just before the click was erased")
+app.summaryStarter = nil
+
+// A run finishing while Context has unsaved edits holds its result, even with Keep source text off (review P1).
+var heldToken = startRun(app, on: cardID)
+show(.questions, in: app)
+let cardBody = try store.note(cardID).bodyMarkdown
+history.keepSourceText = false
+type("Friday means the 21st.", into: app.contextPane.textView)
+verify(app.contextAutosaver?.hasUnsavedChanges == true, "The context saved before the run finished, so this doesn't test a pending one")
+app.finish(heldToken, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+verify(try app.heldSummaries[cardID] != nil && store.note(cardID).bodyMarkdown == cardBody, "A result was applied over a context edit waiting to save")
+verify(try store.note(cardID).contextText == "Friday means the 21st." && store.note(cardID).hasSource, "The context edit was lost or the source discarded")
+app.heldSummaries[cardID] = nil
+// And an answer changed in Context on a note with no summary yet.
+let answerRunID = try store.createNote().id
+try store.saveSource(answerRunID, text: "Jamie: Send it Friday. Alex reviews it first, then Sam signs. Priya books the venue, Sam owns the budget review, and Lee confirms the delivery address before the call.", context: "")
+var runInterview = InterviewProgress(provider: SummaryProvider.codex.rawValue, sourceRevisionID: try store.note(answerRunID).sourceRevisionID)
+runInterview.history = [answered]; runInterview.finished = true
+try store.saveInterview(answerRunID, json: runInterview.json())
+heldToken = startRun(app, on: answerRunID)
+show(.questions, in: app)
+let runAnswer = app.contextPane.answers.fields[0]
+runAnswer.field.stringValue = "NOVA 2"
+runAnswer.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: runAnswer.field))
+verify(app.interviewAutosaver?.hasUnsavedChanges == true, "The answer saved before the run finished, so this doesn't test a pending one")
+app.finish(heldToken, result: .success(summary), usage: nil)
+app.localTask?.cancel(); app.localTask = nil
+history.keepSourceText = true
+verify(try app.heldSummaries[answerRunID] != nil && store.note(answerRunID).summaryJSON == nil, "A result was applied over an answer changed while it ran")
+verify(try InterviewProgress.decode(store.note(answerRunID).interviewJSON)?.history.first?.answer == "NOVA 2", "The answer changed while it ran was lost")
+// Using that held summary keeps the newer answer and shows the summary as out of date (re-review P2).
+app.library!.open(answerRunID)
+app.askAboutHeldSummary = { .use }
+app.loadOpenNote(state: .source)
+app.noteAction()
+verify(try app.heldSummaries[answerRunID] == nil && store.note(answerRunID).summaryJSON != nil, "Use Summary didn't apply the held summary")
+verify(try InterviewProgress.decode(store.note(answerRunID).interviewJSON)?.history.first?.answer == "NOVA 2", "Use Summary lost the answer changed while it ran")
+app.library!.open(firstID)
+app.library!.open(answerRunID)
+verify(try store.note(answerRunID).summaryMayBeOutOfDate && app.detail.stringValue.contains("changed"), "A held summary made from older answers looks up to date")
+// Context counts as a change for the saved answers, and the prompt says so.
+try store.saveContext(answerRunID, "Sam signs on Monday.")
+app.library!.open(answerRunID)
+show(.questions, in: app)
+var contextPromptShown = false
+app.askInterviewSourceChanged = { contextPromptShown = true; return .cancel }
+app.summaryStarter = { _, _, _ in fputs("FAIL: Cancel still summarized\n", stderr); exit(1) }
+app.questionsPrimaryAction()
+app.summaryStarter = nil
+app.askInterviewSourceChanged = AppDelegate.askInterviewSourceChanged
+verify(contextPromptShown, "A context edit didn't ask before reusing the answers")
+
+// Turning history off from Context returns to the plain editor (review P2).
+app.library!.open(cardID)
+show(.questions, in: app)
+verify(!app.contextPane.isHidden, "Context isn't showing before history goes off")
+history.choice = .dontKeep
+app.applyHistorySetting()
+verify(app.library == nil && app.contextPane.isHidden && !app.showingQuestions, "Turning history off left Context showing")
+verify(!app.preview.enclosingScrollView!.isHidden && app.preview.isEditable && app.preview.string.isEmpty && app.mode == .input, "Turning history off from Context didn't leave an empty editor")
+verify(app.sourceLabel.stringValue != "Context" && app.editedInterview == nil, "Turning history off kept Context's label or answers")
+type("Not kept either", into: app.preview)
+verify((try? store.note(cardID).contextText) == "Friday means the 21st.", "Turning history off from Context changed the note")
+history.choice = .keep
+app.applyHistorySetting()
 
 defaults.removePersistentDomain(forName: suite)
 print("Passed \(libraryChecks) library UI checks. In-memory library; no network, model requests or clipboard writes.")

@@ -170,10 +170,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     /// Agent edits to notes that weren't in the editor, so opening the note can still undo them (S37).
     var pendingAgentEdits: [UUID: PendingAgentEdit] = [:]
     var autosaveFailing = false
-    var summaryUndo: SummaryUndo?
+    /// Any new summary, note switch or undo ends Redo Summarize.
+    var summaryUndo: SummaryUndo? { didSet { if !redoingSummary { summaryRedo = nil } } }
+    /// Edit > Redo Summarize: the summary Undo Summarize took away, and the undo to restore after.
+    var summaryRedo: (redo: SummaryUndo, undo: SummaryUndo)?
+    var redoingSummary = false
     var summaryTarget: SummaryTarget?
     /// The summary in flight. It keeps running when another note is opened (S14).
-    var run: SummaryRun?
+    /// The note list shows which note is being summarized.
+    var run: SummaryRun? { didSet { if oldValue?.noteID != run?.noteID { library?.list.reload() } } }
     /// Summaries that finished after their note changed: held, never applied over the edits.
     var heldSummaries: [UUID: HeldSummary] = [:]
     /// Summaries that failed while another note was open, shown when their note opens again.
@@ -186,6 +191,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var noteStates: [NoteState] = []
     /// The Questions state is showing. The editor then holds a read-only record, never source text.
     var showingQuestions = false
+    /// The answers as edited in Context, ahead of their autosave. The bottom bar goes by these.
+    var editedInterview: InterviewProgress?
+    /// Tests watch what a summary is started with here, instead of a provider running.
+    var summaryStarter: ((_ text: String, _ context: String, _ clarifications: [Clarification]) -> Void)?
     /// Set by the Questions state's buttons, and used by the next run of processInput.
     var resumeChoice: ResumeChoice?
     var interviewAutosaver: Autosaver<InterviewDraft>?
@@ -203,6 +212,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     let inspector = NoteInspectorViewController()
     /// Summarize | ▾ Format Only, in the bottom bar with history on.
     let formatMenuButton = NSButton(title: "", target: nil, action: nil)
+    /// The Context view, and the saver for its context box.
+    let contextPane = ContextPane()
+    var contextAutosaver: Autosaver<ContextDraft>?
     var confirmReplaceEdits: (NSWindow, @escaping (Bool) -> Void) -> Void = AppDelegate.confirmReplaceEdits
     var askInterviewSourceChanged: () -> InterviewSourceChoice = AppDelegate.askInterviewSourceChanged
     lazy var historyChoiceWindow = HistoryChoiceWindow()
@@ -261,6 +273,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         progress.textColor = .secondaryLabelColor; progress.isHidden = true
         root.addArrangedSubview(progress)
         spinner.style = .bar; spinner.isIndeterminate = true; spinner.isHidden = true
+        spinner.controlSize = .small
+        // A quiet gray bar: the running state uses no accent color.
+        spinner.wantsLayer = true
+        spinner.contentFilters = [CIFilter(name: "CIColorControls", parameters: ["inputSaturation": 0])].compactMap { $0 }
         root.addArrangedSubview(spinner)
         sourceLabel.font = .systemFont(ofSize: 13, weight: .medium)
         let labelSpacer = NSView()
@@ -313,6 +329,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let preferredHeight = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 250)
         preferredHeight.priority = .defaultHigh; preferredHeight.isActive = true
         configureSummaryEditor(in: root, after: scroll)
+        root.addArrangedSubview(contextPane)
+        contextPane.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+        let paneHeight = contextPane.heightAnchor.constraint(greaterThanOrEqualToConstant: 250)
+        paneHeight.priority = .defaultHigh; paneHeight.isActive = true
+        contextPane.isHidden = true
+        contextPane.onChange = { [weak self] text in self?.contextPaneChanged(text) }
+        contextPane.answers.onChange = { [weak self] progress in self?.contextAnswersChanged(progress) }
         contextSection.orientation = .vertical; contextSection.alignment = .leading; contextSection.spacing = 8
         contextButton.isBordered = false
         contextButton.font = .systemFont(ofSize: 13)
@@ -409,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         recoverySettingsButton.action = #selector(openSettings)
         skipInterviewButton.isHidden = true; retryButton.isHidden = true; recoverySettingsButton.isHidden = true
         cancelButton.action = #selector(cancel); cancelButton.keyEquivalent = "\u{1b}"
-        for view in [header, progress, spinner, labelRow, scroll, contextSection, providerAttribution] { view.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -56).isActive = true }
+        for view in [header, progress, spinner, labelRow, scroll, contextPane, contextSection, providerAttribution] { view.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -56).isActive = true }
         configureCommandBar()
         let frame = window.frame
         columns = LibrarySplitViewController(noteView: noteView)
@@ -478,6 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(withTitle: "Undo Summarize", action: #selector(undoSummarize), keyEquivalent: "").target = self
+        editMenu.addItem(withTitle: "Redo Summarize", action: #selector(redoSummarize), keyEquivalent: "").target = self
         editMenu.addItem(withTitle: "Revert to Generated Summary", action: #selector(revertToGeneratedSummary), keyEquivalent: "").target = self
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
@@ -568,6 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             item.title = columns.isInspectorShown ? "Hide Inspector" : "Show Inspector"
             return library != nil
         case #selector(undoSummarize): return canUndoSummary
+        case #selector(redoSummarize): return canRedoSummary
         case #selector(revertToGeneratedSummary): return canRevertToGenerated
         case #selector(copyMarkdown): return mode == .result && resultMarkdown != nil
         case #selector(copyContext): return mode == .result && !resultContext.isEmpty && operation != .format
@@ -923,6 +948,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let initialClipboard = ClipboardSnapshot(.general)
         let model = ProviderSettings.shared.codexModel
         var prepared: InterviewStart?
+        if choice == .savedAnswers {
+            // Summarize Again from Context: the finished interview's answers, as edited there.
+            // Answers about a source edited since are only used after Carry On; Start Over asks again.
+            guard let id = try? saveSourceNow(), let note = try? libraryStore?.note(id),
+                  let saved = InterviewProgress.decode(note.interviewJSON) else { return }
+            var useSaved = true
+            if let asked = saved.sourceRevisionID, asked != note.sourceRevisionID {
+                switch askInterviewSourceChanged() {
+                case .carryOn: break
+                case .startOver: useSaved = false
+                case .cancel: return
+                }
+            }
+            if useSaved {
+                beginSummary(action, text: text, context: context, clarifications: saved.history, interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+                return
+            }
+        }
         if choice == .skip || choice == .answers {
             // From the Questions state: summarize now with no answers, or with the answers so far.
             // Answers about a source edited since are only used after Carry On; Start Over asks again.
@@ -1035,6 +1078,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func beginSummary(_ action: Operation, text: String, context: String, clarifications: [Clarification], interviewUsage: InterviewUsage, initialClipboard: ClipboardSnapshot, claudeKey: String?, claudeWorkspaceID: String?, codexModel: String?) {
+        if let summaryStarter { summaryStarter(text, context, clarifications); return }
         self.interviewUsage = interviewUsage
         snapshot = initialClipboard
         raw = text; rich = nil; resultMarkdown = nil; lastWrite = nil

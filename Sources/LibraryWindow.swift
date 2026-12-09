@@ -20,6 +20,8 @@ final class LibraryController: NSObject {
 
     /// Whether another note may be opened now. False while a summary or interview is running.
     var canSwitchNotes: () -> Bool = { true }
+    /// The note being summarized, if any. Its row says so.
+    var runningNoteID: () -> UUID? = { nil }
     /// The person picked a note in the list (or the open note left the list). Nil clears the note.
     var onOpen: (UUID?) -> Void = { _ in }
     /// Something changed that the open note should reload for: it was moved, deleted or recovered.
@@ -540,12 +542,27 @@ final class NoteListViewController: NSViewController, NSTableViewDataSource, NST
         let titleLabel = NSTextField(labelWithString: title)
         titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         titleLabel.lineBreakMode = .byTruncatingTail
-        let detail = NSTextField(labelWithString: subtitle)
+        var running = false
+        if case .note(let note, _) = rows[row], note.deletedAt == nil, controller?.runningNoteID() == note.id { running = true }
+        let detail = NSTextField(labelWithString: running ? "Summarizing…" : subtitle)
         detail.font = .systemFont(ofSize: 12)
         detail.textColor = .secondaryLabelColor
         detail.lineBreakMode = .byTruncatingTail
         for label in [titleLabel, detail] { label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
-        let stack = NSStackView(views: [titleLabel, detail])
+        var detailRow: NSView = detail
+        if running {
+            // A small gray spinner, with room in the row so it isn't clipped.
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning; spinner.controlSize = .small; spinner.isIndeterminate = true
+            spinner.widthAnchor.constraint(equalToConstant: 12).isActive = true
+            spinner.heightAnchor.constraint(equalToConstant: 12).isActive = true
+            spinner.startAnimation(nil)
+            spinner.setAccessibilityLabel("Summarizing")
+            let row = NSStackView(views: [spinner, detail])
+            row.spacing = 5; row.alignment = .centerY
+            detailRow = row
+        }
+        let stack = NSStackView(views: [titleLabel, detailRow])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 2
         stack.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(stack)
@@ -555,7 +572,7 @@ final class NoteListViewController: NSViewController, NSTableViewDataSource, NST
             stack.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
             stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
-        cell.setAccessibilityLabel("\(title), \(subtitle)")
+        cell.setAccessibilityLabel(running ? "\(title), summarizing" : "\(title), \(subtitle)")
         return cell
     }
 

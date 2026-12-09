@@ -41,6 +41,7 @@ extension AppDelegate {
         _ = try? store.purgeExpired()
         let controller = LibraryController(store: store)
         controller.canSwitchNotes = { [weak self] in self?.canSwitchNotes ?? false }
+        controller.runningNoteID = { [weak self] in self?.run?.noteID }
         controller.onOpen = { [weak self] id in self?.openNote(id) }
         controller.onOpenNoteChanged = { [weak self] in self?.reloadOpenNote() }
         controller.onError = { [weak self] error in self?.showError(error) }
@@ -55,9 +56,14 @@ extension AppDelegate {
             save: { draft in try store.saveBody(draft.noteID, markdown: draft.markdown) },
             onSaved: { [weak self] in DispatchQueue.main.async { self?.autosaveSucceeded() } },
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
+        contextAutosaver = Autosaver<ContextDraft>(
+            label: "me.nieder.note-ferry.context-autosave",
+            save: { draft in try store.saveContext(draft.noteID, draft.text) },
+            onSaved: { [weak self] in DispatchQueue.main.async { self?.autosaveSucceeded() } },
+            onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
         interviewAutosaver = Autosaver<InterviewDraft>(
             label: "me.nieder.note-ferry.interview-autosave",
-            save: { draft in try store.saveInterview(draft.noteID, json: draft.json) },
+            save: { draft in try store.saveInterview(draft.noteID, json: draft.json, markingSourceChanged: draft.marksSummaryStale) },
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
         columns.inspectorController = inspector
         columns.showLibrary(controller)
@@ -74,11 +80,18 @@ extension AppDelegate {
     func closeLibrary() -> Bool {
         guard library != nil else { return true }
         guard flushNote() else { return false }
+        // Context only exists in the library: leave it for the plain editor first.
+        let leavingContext = showingQuestions
+        hideContextPane()
+        showingQuestions = false
+        editedInterview = nil
         leaveCurrentNote()
         hideSummaryEditor()
+        if leavingContext { newTranscript() }
         sourceAutosaver = nil
         bodyAutosaver = nil
         interviewAutosaver = nil
+        contextAutosaver = nil
         library = nil
         currentNoteID = nil
         summaryUndo = nil; summaryTarget = nil
@@ -122,9 +135,10 @@ extension AppDelegate {
     /// history off) must stop, and the edit stays pending. Copy Text keeps the edit too.
     @discardableResult
     func flushNote() -> Bool {
-        // Interview answers save on their own; a failure there shows in the note and keeps them pending.
-        try? interviewAutosaver?.flush()
+        // Answers edited in Context too: a run never goes ahead without them.
+        if let saver = interviewAutosaver, !flush(saver, text: { self.editedInterview.map { Self.questionsRecord($0).string } ?? "" }) { return false }
         if let saver = sourceAutosaver, !flush(saver, text: { self.preview.string }) { return false }
+        if let saver = contextAutosaver, !flush(saver, text: { self.contextPane.textView.string }) { return false }
         if let saver = bodyAutosaver, !flush(saver, text: { self.summaryEditor.textView.string }) { return false }
         return true
     }
@@ -266,7 +280,7 @@ extension AppDelegate {
             preview.allowsTranscriptPaste = false
             detail.stringValue = "This note is in Recently Deleted. Recover it to edit or summarize it."
         } else if note.summaryMayBeOutOfDate {
-            detail.stringValue = "The source changed after this summary. Summarize again to update it."
+            detail.stringValue = "The source or context changed after this summary. Summarize again to use it."
         } else {
             detail.stringValue = "Press ⌘Return or Copy in the toolbar, then paste into Apple Notes."
         }
@@ -285,7 +299,7 @@ extension AppDelegate {
         do {
             guard let id = try saveSourceNow(), let store = libraryStore else { return date }
             let note = try store.setMeetingDateIfAbsent(id, date: date, source: "summarized")
-            summaryTarget = SummaryTarget(noteID: id, revision: note.revisionID, sourceRevision: note.sourceRevisionID, body: note.bodyMarkdown)
+            summaryTarget = SummaryTarget(noteID: id, revision: note.revisionID, sourceRevision: note.sourceRevisionID, body: note.bodyMarkdown, interviewJSON: note.interviewJSON)
             return note.meetingDate ?? date
         } catch { detail.stringValue = "This summary won’t be saved to your library: \(error.localizedDescription)" }
         return date
@@ -361,11 +375,42 @@ extension AppDelegate {
            !confirmHistoryCommand("Undo Summarize?", "The summary goes back to how it was before, and your changes to the new summary are lost.", "Undo Summarize") {
             return
         }
+        let after = try? store.note(undo.previous.id)
         do {
             try store.undoSummary(undo)
             summaryUndo = nil
+            // Redo puts the summary back. Not when the undo brought back a source the summary
+            // had let go: redoing would have to discard it again.
+            if let after, undo.discardedSourceID == nil {
+                summaryRedo = (SummaryUndo(previous: after, discardedSourceID: nil, sourceRevisionAfter: after.sourceRevisionID), undo)
+            }
             loadOpenNote(preferSource: true)
             detail.stringValue = "Summary undone."
+        } catch { showError(error) }
+        library?.reload()
+    }
+
+    var canRedoSummary: Bool {
+        guard let redo = summaryRedo?.redo, redo.previous.id == currentNoteID, canSwitchNotes,
+              let note = try? libraryStore?.note(redo.previous.id) else { return false }
+        return note.sourceRevisionID == redo.sourceRevisionAfter && note.deletedAt == nil
+    }
+
+    /// Edit > Redo Summarize: the summary comes back as it was, and Undo Summarize works again.
+    @objc func redoSummarize() {
+        guard flushNote(), canRedoSummary, let (redo, undo) = summaryRedo, let store = libraryStore else { return }
+        if let note = try? store.note(redo.previous.id), note.isEditedSinceGenerated,
+           !confirmHistoryCommand("Redo Summarize?", "The summary comes back, and your changes since Undo Summarize are lost.", "Redo Summarize") {
+            return
+        }
+        do {
+            try store.undoSummary(redo)
+            redoingSummary = true
+            summaryUndo = undo
+            redoingSummary = false
+            summaryRedo = nil
+            loadOpenNote(state: .summary)
+            detail.stringValue = "Summary redone."
         } catch { showError(error) }
         library?.reload()
     }
