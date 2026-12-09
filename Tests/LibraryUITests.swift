@@ -53,6 +53,8 @@ func type(_ text: String, into view: NSTextView) {
 let testApplication = NSApplication.shared
 testApplication.setActivationPolicy(.prohibited)
 UserDefaults.standard.register(defaults: ["hasCompletedProviderOnboarding": true])
+// The toolbar saves its layout; start from the default one, whatever an earlier run left.
+UserDefaults.standard.removeObject(forKey: "NSToolbar Configuration NoteFerryLibraryToolbar")
 let suite = "me.nieder.note-ferry.library-checks.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: suite)!
 let history = HistorySettings(defaults: defaults)
