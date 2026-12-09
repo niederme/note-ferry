@@ -63,10 +63,7 @@ extension AppDelegate {
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
         interviewAutosaver = Autosaver<InterviewDraft>(
             label: "me.nieder.note-ferry.interview-autosave",
-            save: { draft in
-                try store.saveInterview(draft.noteID, json: draft.json)
-                if draft.marksSummaryStale { try store.markSourceChanged(draft.noteID) }
-            },
+            save: { draft in try store.saveInterview(draft.noteID, json: draft.json, markingSourceChanged: draft.marksSummaryStale) },
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
         columns.inspectorController = inspector
         columns.showLibrary(controller)
@@ -83,8 +80,14 @@ extension AppDelegate {
     func closeLibrary() -> Bool {
         guard library != nil else { return true }
         guard flushNote() else { return false }
+        // Context only exists in the library: leave it for the plain editor first.
+        let leavingContext = showingQuestions
+        hideContextPane()
+        showingQuestions = false
+        editedInterview = nil
         leaveCurrentNote()
         hideSummaryEditor()
+        if leavingContext { newTranscript() }
         sourceAutosaver = nil
         bodyAutosaver = nil
         interviewAutosaver = nil
@@ -132,8 +135,8 @@ extension AppDelegate {
     /// history off) must stop, and the edit stays pending. Copy Text keeps the edit too.
     @discardableResult
     func flushNote() -> Bool {
-        // Interview answers save on their own; a failure there shows in the note and keeps them pending.
-        try? interviewAutosaver?.flush()
+        // Answers edited in Context too: a run never goes ahead without them.
+        if let saver = interviewAutosaver, !flush(saver, text: { self.editedInterview.map { Self.questionsRecord($0).string } ?? "" }) { return false }
         if let saver = sourceAutosaver, !flush(saver, text: { self.preview.string }) { return false }
         if let saver = contextAutosaver, !flush(saver, text: { self.contextPane.textView.string }) { return false }
         if let saver = bodyAutosaver, !flush(saver, text: { self.summaryEditor.textView.string }) { return false }
@@ -296,7 +299,7 @@ extension AppDelegate {
         do {
             guard let id = try saveSourceNow(), let store = libraryStore else { return date }
             let note = try store.setMeetingDateIfAbsent(id, date: date, source: "summarized")
-            summaryTarget = SummaryTarget(noteID: id, revision: note.revisionID, sourceRevision: note.sourceRevisionID, body: note.bodyMarkdown)
+            summaryTarget = SummaryTarget(noteID: id, revision: note.revisionID, sourceRevision: note.sourceRevisionID, body: note.bodyMarkdown, interviewJSON: note.interviewJSON)
             return note.meetingDate ?? date
         } catch { detail.stringValue = "This summary won’t be saved to your library: \(error.localizedDescription)" }
         return date

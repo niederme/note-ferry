@@ -19,6 +19,8 @@ struct SummaryTarget {
     var revision: UUID?
     var sourceRevision: UUID?
     var body: String
+    /// The answers the run was given. Answers changed in Context meanwhile hold the result.
+    var interviewJSON: String?
 }
 
 /// A summary that finished after its note changed. It's offered, never applied over the edits.
@@ -107,10 +109,13 @@ extension AppDelegate {
         guard let store = libraryStore else { return nil }
         // An edit still waiting to autosave counts as a change: save it first, so the check below
         // sees it. If it can't be saved, hold the result rather than apply it over the edit.
+        // The source, the summary, the context box and the answers in Context all count.
         if currentNoteID == target.noteID {
-            if let saver = sourceAutosaver, saver.hasUnsavedChanges { try? saver.flush() }
-            if let saver = bodyAutosaver, saver.hasUnsavedChanges { try? saver.flush() }
-            if sourceAutosaver?.hasUnsavedChanges == true || bodyAutosaver?.hasUnsavedChanges == true {
+            let unsaved: [() -> Bool] = [
+                { self.flushIfPending(self.sourceAutosaver) }, { self.flushIfPending(self.bodyAutosaver) },
+                { self.flushIfPending(self.contextAutosaver) }, { self.flushIfPending(self.interviewAutosaver) },
+            ]
+            if unsaved.map({ $0() }).contains(true) {
                 heldSummaries[target.noteID] = HeldSummary(result: result, madeFromSourceRevision: target.sourceRevision)
                 return nil
             }
@@ -119,7 +124,8 @@ extension AppDelegate {
             return try store.applySummary(target.noteID, result, keepSourceText: history.keepSourceText)
         } catch LibraryError.staleRevision(_) {
             let note = try store.note(target.noteID)
-            if note.sourceRevisionID == target.sourceRevision && note.bodyMarkdown == target.body && note.deletedAt == nil {
+            if note.sourceRevisionID == target.sourceRevision && note.bodyMarkdown == target.body && note.deletedAt == nil
+                && note.interviewJSON == target.interviewJSON {
                 var again = result
                 again.startedFromRevision = note.revisionID
                 return try store.applySummary(target.noteID, again, keepSourceText: history.keepSourceText)
@@ -127,6 +133,13 @@ extension AppDelegate {
             heldSummaries[target.noteID] = HeldSummary(result: result, madeFromSourceRevision: target.sourceRevision)
             return nil
         }
+    }
+
+    /// Saves an autosaver's pending edit. True when an edit is still unsaved afterwards.
+    private func flushIfPending<Value>(_ saver: Autosaver<Value>?) -> Bool {
+        guard let saver, saver.hasUnsavedChanges else { return false }
+        try? saver.flush()
+        return saver.hasUnsavedChanges
     }
 
     // MARK: Held summaries

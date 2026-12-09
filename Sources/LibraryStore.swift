@@ -327,21 +327,6 @@ final class LibraryStore {
         }
     }
 
-    /// Marks a note's summary as possibly out of date, as a source edit would: used when the
-    /// interview answers it was made from change.
-    @discardableResult
-    func markSourceChanged(_ noteID: UUID, now: Date = Date()) throws -> LibraryNote {
-        try write {
-            let note = try self.fetchNote(noteID)
-            guard note.value(forKey: "summaryJSON") != nil else { return note }
-            let sourceRevision = UUID()
-            try self.activeSourceObject(for: noteID)?.setValue(sourceRevision, forKey: "sourceRevisionID")
-            note.setValue(sourceRevision, forKey: "sourceRevisionID")
-            self.bumpRevision(note, now: now)
-            return note
-        }
-    }
-
     /// Saves only the note's own context, from the Context view. The source stays as it is,
     /// kept or not, and a summary made before the change shows as possibly out of date.
     @discardableResult
@@ -378,11 +363,26 @@ final class LibraryStore {
     }
 
     /// Saves interview progress as it happens: rounds, draft answers, chosen options and the current question.
+    /// With `markingSourceChanged`, answers changed after a summary used them: in the same write,
+    /// the summary is marked as possibly out of date, as a source edit would. Answers that were
+    /// about the current source stay so, so summarizing with them doesn't ask about the source.
     @discardableResult
-    func saveInterview(_ noteID: UUID, json: String?, now: Date = Date()) throws -> LibraryNote {
+    func saveInterview(_ noteID: UUID, json: String?, markingSourceChanged: Bool = false, now: Date = Date()) throws -> LibraryNote {
         try write {
             let note = try self.fetchNote(noteID)
             guard note.value(forKey: "interviewJSON") as? String != json else { return note }
+            var json = json
+            if markingSourceChanged, note.value(forKey: "summaryJSON") != nil {
+                let oldRevision = note.value(forKey: "sourceRevisionID") as? UUID
+                let sourceRevision = UUID()
+                let stored = InterviewProgress.decode(note.value(forKey: "interviewJSON") as? String)
+                if var progress = InterviewProgress.decode(json), stored?.sourceRevisionID == oldRevision {
+                    progress.sourceRevisionID = sourceRevision
+                    json = progress.json()
+                }
+                try self.activeSourceObject(for: noteID)?.setValue(sourceRevision, forKey: "sourceRevisionID")
+                note.setValue(sourceRevision, forKey: "sourceRevisionID")
+            }
             note.setValue(json, forKey: "interviewJSON")
             if json != nil, note.value(forKey: "summaryJSON") == nil { note.setValue(LibraryNote.Status.interviewing.rawValue, forKey: "status") }
             self.bumpRevision(note, now: now)

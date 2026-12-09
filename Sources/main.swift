@@ -191,6 +191,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var noteStates: [NoteState] = []
     /// The Questions state is showing. The editor then holds a read-only record, never source text.
     var showingQuestions = false
+    /// The answers as edited in Context, ahead of their autosave. The bottom bar goes by these.
+    var editedInterview: InterviewProgress?
+    /// Tests watch what a summary is started with here, instead of a provider running.
+    var summaryStarter: ((_ text: String, _ context: String, _ clarifications: [Clarification]) -> Void)?
     /// Set by the Questions state's buttons, and used by the next run of processInput.
     var resumeChoice: ResumeChoice?
     var interviewAutosaver: Autosaver<InterviewDraft>?
@@ -944,6 +948,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let initialClipboard = ClipboardSnapshot(.general)
         let model = ProviderSettings.shared.codexModel
         var prepared: InterviewStart?
+        if choice == .savedAnswers {
+            // Summarize Again from Context: the finished interview's answers, as edited there.
+            // Answers about a source edited since are only used after Carry On; Start Over asks again.
+            guard let id = try? saveSourceNow(), let note = try? libraryStore?.note(id),
+                  let saved = InterviewProgress.decode(note.interviewJSON) else { return }
+            var useSaved = true
+            if let asked = saved.sourceRevisionID, asked != note.sourceRevisionID {
+                switch askInterviewSourceChanged() {
+                case .carryOn: break
+                case .startOver: useSaved = false
+                case .cancel: return
+                }
+            }
+            if useSaved {
+                beginSummary(action, text: text, context: context, clarifications: saved.history, interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+                return
+            }
+        }
         if choice == .skip || choice == .answers {
             // From the Questions state: summarize now with no answers, or with the answers so far.
             // Answers about a source edited since are only used after Carry On; Start Over asks again.
@@ -1056,6 +1078,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
 
     func beginSummary(_ action: Operation, text: String, context: String, clarifications: [Clarification], interviewUsage: InterviewUsage, initialClipboard: ClipboardSnapshot, claudeKey: String?, claudeWorkspaceID: String?, codexModel: String?) {
+        if let summaryStarter { summaryStarter(text, context, clarifications); return }
         self.interviewUsage = interviewUsage
         snapshot = initialClipboard
         raw = text; rich = nil; resultMarkdown = nil; lastWrite = nil

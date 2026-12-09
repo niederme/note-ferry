@@ -4,7 +4,7 @@ import AppKit
 enum NoteState { case source, questions, summary }
 
 /// What the Questions state asked the next summary run to do.
-enum ResumeChoice: Equatable { case continueInterview, skip, answers }
+enum ResumeChoice: Equatable { case continueInterview, skip, answers, savedAnswers }
 
 /// What the interview autosaver writes: the open note's interview, as JSON.
 struct InterviewDraft {
@@ -123,6 +123,7 @@ extension AppDelegate {
         detachRunView()
         hideContextPane()
         showingQuestions = false
+        editedInterview = nil
         detailsPopover.close()
         viewingDeletedNote = note.deletedAt != nil
         snapshot = nil; lastWrite = nil; rich = nil; resultMarkdown = nil
@@ -248,6 +249,7 @@ extension AppDelegate {
     func contextAnswersChanged(_ progress: InterviewProgress) {
         guard library != nil, let id = currentNoteID, showingQuestions, !viewingDeletedNote else { return }
         let summarized = openedNote?.summaryJSON != nil
+        editedInterview = progress
         interviewAutosaver?.update(InterviewDraft(noteID: id, json: progress.json(), marksSummaryStale: summarized && progress.finished))
         if summarized { detail.stringValue = "Context changed since this summary. Summarize again to use it." }
         refreshQuestionsCommandBar()
@@ -284,12 +286,13 @@ extension AppDelegate {
     }
 
     func refreshQuestionsCommandBar() {
-        let interview = openInterview
+        let interview = editedInterview ?? openInterview
         let unfinished = interview?.isUnfinished ?? false
         let waiting = interview.map { $0.awaitingResponse && $0.pending.isEmpty } ?? false
         let summarized = openedNote?.summaryJSON != nil
         primaryButton.title = !unfinished ? (summarized ? "Summarize Again" : "Summarize") : (waiting ? "Retry Questions" : "Continue Interview")
-        primaryButton.toolTip = waiting ? "Ask for questions again. Nothing was resent automatically." : nil
+        primaryButton.toolTip = waiting ? "Ask for questions again. Nothing was resent automatically."
+            : (!unfinished && interview?.hasQuestions == true ? "Summarize again with these answers." : nil)
         primaryButton.isEnabled = !viewingDeletedNote && canSwitchNotes && !isRunningSummary && (unfinished || openedNote?.hasSource == true)
         window.defaultButtonCell = primaryButton.cell as? NSButtonCell
         noteActionButton.isHidden = !unfinished
@@ -305,13 +308,19 @@ extension AppDelegate {
     }
 
     func questionsPrimaryAction() {
-        if let interview = openInterview, interview.isUnfinished { runFromQuestions(.continueInterview) } else { summarizeAgain() }
+        guard flushNote() else { return }
+        if let interview = openInterview, interview.isUnfinished { runFromQuestions(.continueInterview) }
+        else if openInterview?.hasQuestions == true { summarizeAgain(withSavedAnswers: true) }
+        else { summarizeAgain() }
     }
 
     /// Continue Interview, Retry Questions, Skip Questions and Summarize With These Answers all
     /// run from the source, so the source goes back in the editor first.
     func runFromQuestions(_ choice: ResumeChoice) {
         guard showingQuestions, canSwitchNotes, !viewingDeletedNote, flushNote() else { return }
+        // Skip or answers is decided from the saved answers, after the edits above are saved.
+        var choice = choice
+        if choice == .skip || choice == .answers { choice = openInterview?.hasAnswers == true ? .answers : .skip }
         loadOpenNote(state: .source)
         guard mode == .input, !showingQuestions else { return }
         resumeChoice = choice
@@ -347,7 +356,11 @@ extension AppDelegate {
 
     /// Summarizes the note's kept source again into the same note. Edits made to the summary
     /// are only replaced after the warning (S50); Undo Summarize still brings them back.
-    @objc func summarizeAgain() {
+    @objc func summarizeAgain() { summarizeAgain(withSavedAnswers: false) }
+
+    /// With saved answers, from Context: the finished interview's answers, as edited there, go
+    /// with the source instead of a new interview.
+    func summarizeAgain(withSavedAnswers: Bool) {
         guard library != nil, let id = currentNoteID, canSwitchNotes, !isRunningSummary, !viewingDeletedNote, flushNote(),
               let note = openedNote else { return }
         guard note.hasSource else { pasteNewSource(); return }
@@ -355,7 +368,9 @@ extension AppDelegate {
             guard let self, self.currentNoteID == id, self.canSwitchNotes else { return }
             self.loadOpenNote(state: .source)
             guard self.mode == .input, !self.showingQuestions else { return }
+            self.resumeChoice = withSavedAnswers ? .savedAnswers : nil
             self.summarizeInput()
+            self.resumeChoice = nil
         }
         if note.isEditedSinceGenerated {
             confirmReplaceEdits(window) { if $0 { run() } }
