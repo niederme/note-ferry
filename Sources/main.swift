@@ -193,6 +193,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     let noteActionButton = NSButton(title: "Summarize Again", target: nil, action: nil)
     let detailsButton = NSButton(title: "Details", target: nil, action: nil)
     let detailsPopover = NSPopover()
+    /// The library window's chrome (direction B): toolbar, inspector, and the pieces of the
+    /// 2.1 layout it moves or hides. With history off the window keeps the 2.1 layout.
+    var noteHeader: NSStackView!
+    var headerText: NSStackView!
+    var detailInHeaderWidth: NSLayoutConstraint?
+    var labelRow: NSStackView!
+    lazy var libraryToolbar = makeLibraryToolbar()
+    let inspector = NoteInspectorViewController()
+    /// Summarize | ▾ Format Only, in the bottom bar with history on.
+    let formatMenuButton = NSButton(title: "", target: nil, action: nil)
     var confirmReplaceEdits: (NSWindow, @escaping (Bool) -> Void) -> Void = AppDelegate.confirmReplaceEdits
     var askInterviewSourceChanged: () -> InterviewSourceChoice = AppDelegate.askInterviewSourceChanged
     lazy var historyChoiceWindow = HistoryChoiceWindow()
@@ -227,6 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         noteView.addSubview(commandBar)
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo: noteView.leadingAnchor), root.trailingAnchor.constraint(equalTo: noteView.trailingAnchor), root.topAnchor.constraint(equalTo: noteView.topAnchor), root.bottomAnchor.constraint(equalTo: commandBar.topAnchor, constant: -16)])
         let headerText = NSStackView(views: [heading, detail])
+        self.headerText = headerText
         headerText.orientation = .vertical; headerText.alignment = .leading; headerText.spacing = 2
         let icon = NSImageView()
         if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
@@ -238,12 +249,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         icon.widthAnchor.constraint(equalToConstant: 52).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 52).isActive = true
         let header = NSStackView(views: [icon, headerText])
+        noteHeader = header
         header.orientation = .horizontal; header.alignment = .centerY; header.spacing = 14
         heading.font = .systemFont(ofSize: 24, weight: .semibold)
         detail.font = .systemFont(ofSize: 13); detail.textColor = .secondaryLabelColor
         root.addArrangedSubview(header)
         headerText.widthAnchor.constraint(equalTo: header.widthAnchor, constant: -66).isActive = true
-        detail.widthAnchor.constraint(equalTo: headerText.widthAnchor).isActive = true
+        detailInHeaderWidth = detail.widthAnchor.constraint(equalTo: headerText.widthAnchor)
+        detailInHeaderWidth?.isActive = true
         progress.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         progress.textColor = .secondaryLabelColor; progress.isHidden = true
         root.addArrangedSubview(progress)
@@ -258,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         noteViewPicker.isHidden = true
         configureDetailsButton()
         let labelRow = NSStackView(views: [sourceLabel, labelSpacer, detailsButton, noteViewPicker])
+        self.labelRow = labelRow
         labelRow.orientation = .horizontal; labelRow.alignment = .centerY
         root.addArrangedSubview(labelRow)
         root.setCustomSpacing(8, after: labelRow)
@@ -453,7 +467,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         fileMenu.addItem(withTitle: "New Note", action: #selector(newNote), keyEquivalent: "n").target = self
         let folder = fileMenu.addItem(withTitle: "New Folder", action: #selector(newFolder), keyEquivalent: "n")
         folder.target = self; folder.keyEquivalentModifierMask = [.command, .shift]
-        fileMenu.addItem(withTitle: "Delete Note", action: #selector(deleteCurrentNote), keyEquivalent: "").target = self
+        // ⌘⌫, unless a text editor has focus (see validateMenuItem), where it deletes to the line's start.
+        let deleteNote = fileMenu.addItem(withTitle: "Delete Note", action: #selector(deleteCurrentNote), keyEquivalent: "\u{8}")
+        deleteNote.target = self; deleteNote.keyEquivalentModifierMask = [.command]
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu; menu.addItem(fileItem)
@@ -502,6 +518,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: ""), viewMenu = NSMenu(title: "View")
         let sidebar = viewMenu.addItem(withTitle: "Show Sidebar", action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s")
         sidebar.keyEquivalentModifierMask = [.command, .control]
+        let inspectorItem = viewMenu.addItem(withTitle: "Show Inspector", action: #selector(toggleNoteInspector), keyEquivalent: "i")
+        inspectorItem.target = self; inspectorItem.keyEquivalentModifierMask = [.command, .option]
+        // The note's views, also in the toolbar's switcher, which can be removed from the toolbar.
+        viewMenu.addItem(.separator())
+        for (index, title) in ["Show Source", "Show Context", "Show Summary"].enumerated() {
+            let item = viewMenu.addItem(withTitle: title, action: #selector(showNoteViewFromMenu(_:)), keyEquivalent: "\(index + 1)")
+            item.target = self; item.tag = index
+        }
         viewItem.submenu = viewMenu; menu.addItem(viewItem)
         let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: ""), windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -531,14 +555,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         case #selector(newFolder): return library != nil
         case #selector(deleteCurrentNote):
             item.title = viewingDeletedNote ? "Delete Note Now…" : "Delete Note"
+            // ⌘⌫ in a text editor deletes text, never the note.
+            if let editor = window.firstResponder as? NSTextView, editor.isEditable { return false }
             return library != nil && currentNoteID != nil && canSwitchNotes
+        case #selector(showNoteViewFromMenu(_:)):
+            let state = AppDelegate.menuNoteStates[item.tag]
+            if state == .summary { item.title = openedNote?.kind == .format ? "Show Formatted Text" : "Show Summary" }
+            let current: NoteState = showingQuestions ? .questions : (mode == .result ? .summary : .source)
+            item.state = library != nil && currentNoteID != nil && current == state ? .on : .off
+            return library != nil && currentNoteID != nil && canSwitchNotes && noteStates.contains(state)
+        case #selector(toggleNoteInspector):
+            item.title = columns.isInspectorShown ? "Hide Inspector" : "Show Inspector"
+            return library != nil
         case #selector(undoSummarize): return canUndoSummary
         case #selector(revertToGeneratedSummary): return canRevertToGenerated
         case #selector(copyMarkdown): return mode == .result && resultMarkdown != nil
         case #selector(copyContext): return mode == .result && !resultContext.isEmpty && operation != .format
         case #selector(restoreClipboard): return mode == .result && snapshot != nil && lastWrite == NSPasteboard.general.changeCount
         case #selector(toggleContext):
-            item.title = contextExpanded ? "Hide Context" : "Show Context"
+            item.title = contextExpanded ? "Hide Context Field" : "Show Context Field"
             return mode != .processing && !contextSection.isHidden
         default: return true
         }
@@ -713,6 +748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         primaryButton.action = #selector(primaryAction)
         primaryButton.keyEquivalent = "\r"
         primaryButton.widthAnchor.constraint(equalToConstant: 168).isActive = true
+        configureFormatMenuButton()
         NSLayoutConstraint.activate([
             commandBar.leadingAnchor.constraint(equalTo: noteView.leadingAnchor, constant: 28),
             commandBar.trailingAnchor.constraint(equalTo: noteView.trailingAnchor, constant: -28),

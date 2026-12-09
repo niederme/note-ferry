@@ -15,6 +15,14 @@ final class EditorScrollView: NSScrollView {
         updateSurface()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    /// The text view fills the page, so the I-beam and a click below the last line reach it.
+    override func tile() {
+        super.tile()
+        guard let text = documentView as? NSTextView, text.isVerticallyResizable else { return }
+        let height = contentSize.height
+        if text.minSize.height != height { text.minSize.height = height }
+        if text.frame.height < height { text.setFrameSize(NSSize(width: text.frame.width, height: height)) }
+    }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateSurface()

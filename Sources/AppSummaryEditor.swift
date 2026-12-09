@@ -48,10 +48,12 @@ extension AppDelegate {
         summaryEditor.load(note.bodyMarkdown)
         replayAgentEdit(for: note)
         summaryEditor.textView.setAccessibilityLabel(note.kind == .format ? "Formatted text" : "Summary")
+        // Asked before the preview hides: hiding it hands focus to the next view in the window.
+        let noteHadFocus = window.firstResponder === preview || window.firstResponder === window
         preview.enclosingScrollView?.isHidden = true
         summaryEditor.scrollView.isHidden = false
         summaryEditor.textView.scrollToBeginningOfDocument(nil)
-        if window.firstResponder === preview || window.firstResponder === window { window.makeFirstResponder(summaryEditor.textView) }
+        if noteHadFocus { window.makeFirstResponder(summaryEditor.textView) }
     }
 
     /// Back to the preview. A pending edit keeps saving on its own; every command that leaves the

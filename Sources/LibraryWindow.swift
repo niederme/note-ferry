@@ -228,22 +228,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let menu = NSMenu(); menu.delegate = self
         table.menu = menu
         scroll.documentView = table
-        let newFolder = NSButton(image: NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "New Folder")!, target: nil, action: #selector(LibraryController.newFolder))
-        newFolder.isBordered = false
-        newFolder.toolTip = "New Folder (⇧⌘N)"
-        newFolder.setAccessibilityLabel("New Folder")
-        newFolder.translatesAutoresizingMaskIntoConstraints = false
         let view = NSVisualEffectView()
         view.material = .sidebar; view.blendingMode = .behindWindow
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(scroll); view.addSubview(newFolder)
+        // New Folder lives in the toolbar, over the sidebar.
+        view.addSubview(scroll)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: newFolder.topAnchor, constant: -6),
-            newFolder.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
-            newFolder.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10)
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         self.view = view
     }
@@ -444,15 +438,13 @@ final class NoteListViewController: NSViewController, NSTableViewDataSource, NST
         emptyLabel.alignment = .center
         emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.font = .systemFont(ofSize: 13)
-        for subview in [searchField, scroll, emptyLabel] {
+        // The search field sits in the window's toolbar, over this column.
+        for subview in [scroll, emptyLabel] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            searchField.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
-            searchField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            searchField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            scroll.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
+            scroll.topAnchor.constraint(equalTo: view.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -590,6 +582,19 @@ final class NoteListViewController: NSViewController, NSTableViewDataSource, NST
         return item
     }
 
+    /// Swipe left on a note to delete it, as in Mail and Notes.
+    func tableView(_ tableView: NSTableView, rowActionsForRow row: Int, edge: NSTableView.RowActionEdge) -> [NSTableViewRowAction] {
+        guard edge == .trailing, let controller, rows.indices.contains(row) else { return [] }
+        let title: String, run: () -> Void
+        switch rows[row] {
+        case .note(let note, _) where note.deletedAt == nil: title = "Delete"; run = { controller.delete(note.id) }
+        case .note(let note, _): title = "Delete Now"; run = { controller.deleteNow(note.id) }
+        case .source(let source, _): title = "Delete Now"; run = { controller.deleteSourceNow(source) }
+        }
+        let action = NSTableViewRowAction(style: .destructive, title: title) { _, _ in run() }
+        return [action]
+    }
+
     func deleteSelected() {
         guard let controller, table.selectedRow >= 0, rows.indices.contains(table.selectedRow) else { return }
         switch rows[table.selectedRow] {
@@ -654,6 +659,10 @@ final class LibrarySplitViewController: NSSplitViewController {
     private(set) var sidebarItem: NSSplitViewItem?
     private(set) var listItem: NSSplitViewItem?
     private let noteItem: NSSplitViewItem
+    /// Details for the open note, on the right. Shown with the library only.
+    var inspectorController: NSViewController?
+    private(set) var inspectorItem: NSSplitViewItem?
+    static let inspectorShownKey = "noteInspectorShown"
 
     init(noteView: NSView) {
         noteController = NSViewController()
@@ -677,6 +686,7 @@ final class LibrarySplitViewController: NSSplitViewController {
     func showLibrary(_ library: LibraryController?) {
         if let sidebarItem { removeSplitViewItem(sidebarItem); self.sidebarItem = nil }
         if let listItem { removeSplitViewItem(listItem); self.listItem = nil }
+        if let inspectorItem { removeSplitViewItem(inspectorItem); self.inspectorItem = nil }
         guard let library else { return }
         let sidebar = NSSplitViewItem(sidebarWithViewController: library.sidebar)
         sidebar.minimumThickness = 200; sidebar.maximumThickness = 300
@@ -687,5 +697,26 @@ final class LibrarySplitViewController: NSSplitViewController {
         insertSplitViewItem(sidebar, at: 0)
         insertSplitViewItem(list, at: 1)
         sidebarItem = sidebar; listItem = list
+        if let inspectorController {
+            let inspector = NSSplitViewItem(inspectorWithViewController: inspectorController)
+            inspector.minimumThickness = 240; inspector.maximumThickness = 320
+            inspector.preferredThicknessFraction = 0.2
+            inspector.canCollapse = true
+            // On a narrow window the inspector gives way first, before the note list.
+            inspector.canCollapseFromWindowResize = true
+            list.canCollapseFromWindowResize = false
+            inspector.isCollapsed = !UserDefaults.standard.bool(forKey: Self.inspectorShownKey)
+            addSplitViewItem(inspector)
+            inspectorItem = inspector
+        }
+    }
+
+    var isInspectorShown: Bool { inspectorItem.map { !$0.isCollapsed } ?? false }
+
+    /// Stays open or closed across notes and launches.
+    func setInspectorShown(_ shown: Bool) {
+        guard let inspectorItem else { return }
+        inspectorItem.isCollapsed = !shown
+        UserDefaults.standard.set(shown, forKey: Self.inspectorShownKey)
     }
 }

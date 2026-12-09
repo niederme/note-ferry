@@ -59,7 +59,9 @@ extension AppDelegate {
             label: "me.nieder.note-ferry.interview-autosave",
             save: { draft in try store.saveInterview(draft.noteID, json: draft.json) },
             onFailure: { [weak self] error in DispatchQueue.main.async { self?.autosaveFailed(error) } })
+        columns.inspectorController = inspector
         columns.showLibrary(controller)
+        applyLibraryChrome()
         applyWindowSizing()
         // Text already in the window becomes the first note.
         if mode == .input { noteTextChanged() }
@@ -81,6 +83,7 @@ extension AppDelegate {
         currentNoteID = nil
         summaryUndo = nil; summaryTarget = nil
         columns.showLibrary(nil)
+        applyLibraryChrome()
         applyWindowSizing()
         refreshLibraryControls()
         return true
@@ -265,7 +268,7 @@ extension AppDelegate {
         } else if note.summaryMayBeOutOfDate {
             detail.stringValue = "The source changed after this summary. Summarize again to update it."
         } else {
-            detail.stringValue = "Choose \(copyButton.title) to copy it, then paste into Apple Notes."
+            detail.stringValue = "Press ⌘Return or Copy in the toolbar, then paste into Apple Notes."
         }
     }
 
