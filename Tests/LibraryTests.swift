@@ -485,7 +485,13 @@ extension CoreTests {
         let markdown = "# 20261204 Plan\nSubtitle\n\n## Key takeaways\n- **Owner:** Sam"
         check(try NoteCopy.copy(markdown, to: board), "Copy refused on an unchanged clipboard")
         check(board.data(forType: .rtf) != nil && board.string(forType: .string)?.contains("Owner: Sam") == true, "Copy did not write RTF and plain text")
-        check(board.data(forType: .html) == nil && board.string(forType: ClipboardOutput.marker) == "1", "Copy wrote HTML without a table, or lost its marker")
+        check(board.string(forType: ClipboardOutput.marker) == "1", "Copy lost its marker")
+        // Headings go as HTML too, so Apple Notes pastes them as Title and Heading, not bold text.
+        let headingHTML = String(decoding: board.data(forType: .html) ?? Data(), as: UTF8.self)
+        func tagged(_ tag: String, _ html: String) -> String? { html.range(of: "<\(tag)").flatMap { start in html.range(of: "</\(tag)>", range: start.upperBound..<html.endIndex).map { String(html[start.upperBound..<$0.lowerBound]) } } }
+        check(tagged("h1", headingHTML)?.contains("20261204 Plan") == true && tagged("h2", headingHTML)?.contains("Key takeaways") == true, "Copy didn't mark the title and section as headings")
+        check(headingHTML.contains("<ul") && headingHTML.contains("<li") && headingHTML.contains("Owner:") && !headingHTML.contains("<h3"), "Copy's HTML lost the list or marked body text as a heading")
+        check(try NoteCopy.copy("Just a paragraph.\n\n- and a list", to: board) && board.data(forType: .html) == nil, "Copy wrote HTML for a note with no headings or tables")
         check(try NoteCopy.copyMarkdown(markdown, to: board) && board.string(forType: .string) == markdown && board.data(forType: .rtf) == nil, "Copy Markdown did not write raw Markdown only")
         let table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
         check(try NoteCopy.copy(table, to: board) && board.data(forType: .html) != nil, "Copy dropped the HTML table flavour")
