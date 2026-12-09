@@ -97,8 +97,8 @@ extension AppDelegate {
 
     static func askInterviewSourceChanged() -> InterviewSourceChoice {
         let alert = NSAlert()
-        alert.messageText = "The source changed since these questions."
-        alert.informativeText = "Carry on with your answers so far, or start over with new questions about the current source."
+        alert.messageText = "The source or context changed since these questions."
+        alert.informativeText = "Carry on with your answers so far, or start over with new questions about the current source and context."
         alert.addButton(withTitle: "Carry On")
         alert.addButton(withTitle: "Start Over")
         alert.addButton(withTitle: "Cancel")

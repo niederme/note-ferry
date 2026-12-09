@@ -27,6 +27,8 @@ struct SummaryTarget {
 struct HeldSummary {
     var result: SummaryResult
     var madeFromSourceRevision: UUID?
+    /// The answers the run was given, so answers changed since show the summary as out of date.
+    var madeFromInterviewJSON: String?
 }
 
 enum HeldSummaryChoice { case use, discard, cancel }
@@ -116,7 +118,7 @@ extension AppDelegate {
                 { self.flushIfPending(self.contextAutosaver) }, { self.flushIfPending(self.interviewAutosaver) },
             ]
             if unsaved.map({ $0() }).contains(true) {
-                heldSummaries[target.noteID] = HeldSummary(result: result, madeFromSourceRevision: target.sourceRevision)
+                heldSummaries[target.noteID] = HeldSummary(result: result, madeFromSourceRevision: target.sourceRevision, madeFromInterviewJSON: target.interviewJSON)
                 return nil
             }
         }
@@ -130,7 +132,7 @@ extension AppDelegate {
                 again.startedFromRevision = note.revisionID
                 return try store.applySummary(target.noteID, again, keepSourceText: history.keepSourceText)
             }
-            heldSummaries[target.noteID] = HeldSummary(result: result, madeFromSourceRevision: target.sourceRevision)
+            heldSummaries[target.noteID] = HeldSummary(result: result, madeFromSourceRevision: target.sourceRevision, madeFromInterviewJSON: target.interviewJSON)
             return nil
         }
     }
@@ -151,11 +153,16 @@ extension AppDelegate {
         case .use:
             do {
                 var result = held.result
-                result.startedFromRevision = try store.note(id).revisionID
+                let note = try store.note(id)
+                result.startedFromRevision = note.revisionID
                 result.madeFromSourceRevision = held.madeFromSourceRevision
+                // Answers changed since the run: no revision of this note matches the summary, so it
+                // shows as possibly out of date, and the newer answers aren't recorded as its own.
+                let answersChanged = note.interviewJSON != held.madeFromInterviewJSON
+                if answersChanged { result.madeFromSourceRevision = UUID() }
                 // The source was edited after this summary began, so it's always kept.
                 summaryUndo = try store.applySummary(id, result, keepSourceText: true)
-                markInterviewFinished(id)
+                if !answersChanged { markInterviewFinished(id) }
                 heldSummaries[id] = nil
                 loadOpenNote(state: .summary)
                 detail.stringValue = try store.note(id).summaryMayBeOutOfDate

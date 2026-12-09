@@ -1109,7 +1109,27 @@ app.localTask?.cancel(); app.localTask = nil
 history.keepSourceText = true
 verify(try app.heldSummaries[answerRunID] != nil && store.note(answerRunID).summaryJSON == nil, "A result was applied over an answer changed while it ran")
 verify(try InterviewProgress.decode(store.note(answerRunID).interviewJSON)?.history.first?.answer == "NOVA 2", "The answer changed while it ran was lost")
-app.heldSummaries[answerRunID] = nil
+// Using that held summary keeps the newer answer and shows the summary as out of date (re-review P2).
+app.library!.open(answerRunID)
+app.askAboutHeldSummary = { .use }
+app.loadOpenNote(state: .source)
+app.noteAction()
+verify(try app.heldSummaries[answerRunID] == nil && store.note(answerRunID).summaryJSON != nil, "Use Summary didn't apply the held summary")
+verify(try InterviewProgress.decode(store.note(answerRunID).interviewJSON)?.history.first?.answer == "NOVA 2", "Use Summary lost the answer changed while it ran")
+app.library!.open(firstID)
+app.library!.open(answerRunID)
+verify(try store.note(answerRunID).summaryMayBeOutOfDate && app.detail.stringValue.contains("changed"), "A held summary made from older answers looks up to date")
+// Context counts as a change for the saved answers, and the prompt says so.
+try store.saveContext(answerRunID, "Sam signs on Monday.")
+app.library!.open(answerRunID)
+show(.questions, in: app)
+var contextPromptShown = false
+app.askInterviewSourceChanged = { contextPromptShown = true; return .cancel }
+app.summaryStarter = { _, _, _ in fputs("FAIL: Cancel still summarized\n", stderr); exit(1) }
+app.questionsPrimaryAction()
+app.summaryStarter = nil
+app.askInterviewSourceChanged = AppDelegate.askInterviewSourceChanged
+verify(contextPromptShown, "A context edit didn't ask before reusing the answers")
 
 // Turning history off from Context returns to the plain editor (review P2).
 app.library!.open(cardID)
