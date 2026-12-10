@@ -343,11 +343,12 @@ enum ClipboardOutput {
         }
         return true
     }
-    static func write(_ rich: NSAttributedString, to board: NSPasteboard, expectedChange: Int? = nil) throws -> Bool {
+    /// `plainText` replaces the plain-text flavour, such as Markdown copied from the summary editor.
+    static func write(_ rich: NSAttributedString, to board: NSPasteboard, expectedChange: Int? = nil, plainText: String? = nil) throws -> Bool {
         let data = try NoteRenderer.rtf(rich) // Prepare everything before touching the clipboard.
         let html = try NoteRenderer.html(rich)
         let item = NSPasteboardItem()
-        guard item.setData(data, forType: .rtf), item.setString(NoteRenderer.plainText(rich), forType: .string),
+        guard item.setData(data, forType: .rtf), item.setString(plainText ?? NoteRenderer.plainText(rich), forType: .string),
               item.setString("1", forType: marker) else { throw AppError.message("Couldn't prepare rich text. Your clipboard is unchanged.") }
         if let html, !item.setData(html, forType: .html) { throw AppError.message("Couldn't prepare the formatted note. Your clipboard is unchanged.") }
         if let expectedChange, expectedChange != board.changeCount { return false }

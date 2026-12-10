@@ -991,6 +991,22 @@ final class MarkdownTextView: NSTextView {
     }
     override func didChangeText() { super.didChangeText(); md?.flushPendingReveal() }
 
+    /// Copy and Cut put the selection on the clipboard formatted, for Apple Notes, with its
+    /// Markdown as plain text. Pasting back here reads the Markdown, since this view is plain text.
+    override func copy(_ sender: Any?) {
+        let range = selectedRange()
+        guard range.length > 0, NSMaxRange(range) <= (string as NSString).length else { return super.copy(sender) }
+        let markdown = (string as NSString).substring(with: range)
+        if (try? NoteCopy.copySelection(markdown, to: copyBoard)) != true { super.copy(sender) }
+    }
+    override func cut(_ sender: Any?) {
+        guard isEditable, selectedRange().length > 0 else { return super.cut(sender) }
+        copy(sender)
+        insertText("", replacementRange: selectedRange())
+    }
+    /// Tests copy to a private board.
+    var copyBoard: NSPasteboard = .general
+
     // MARK: Accessibility
     // VoiceOver gets the note as it reads, not as Markdown: every index it sees is in "rendered" space,
     // which is the source with every .mdSyntax character removed (revealed or not) and table pipes between

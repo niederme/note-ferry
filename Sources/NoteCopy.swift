@@ -16,6 +16,13 @@ enum NoteCopy {
         try ClipboardOutput.write(rich(markdown), to: board, expectedChange: expectedChange)
     }
 
+    /// ⌘C in the summary editor: the selection formatted, so Apple Notes pastes headings, bold
+    /// and lists, with its Markdown as the plain text for plain-text apps and the editor itself.
+    @discardableResult
+    static func copySelection(_ markdown: String, to board: NSPasteboard = .general) throws -> Bool {
+        try ClipboardOutput.write(rich(markdown), to: board, expectedChange: board.changeCount, plainText: markdown)
+    }
+
     @discardableResult
     static func copyMarkdown(_ markdown: String, to board: NSPasteboard = .general, expectedChange: Int? = nil) throws -> Bool {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

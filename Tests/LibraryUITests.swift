@@ -529,6 +529,17 @@ app.showNoteViewFromMenu(viewItem("2"))
 verify(app.showingQuestions, "View > Show Context didn't show Context")
 app.showNoteViewFromMenu(viewItem("3"))
 verify(app.mode == .result && !app.summaryEditor.scrollView.isHidden && app.window.firstResponder === app.summaryEditor.textView, "View > Show Summary didn't show the summary with the caret in it")
+// ⌘C in the summary copies it formatted for Apple Notes, with its Markdown as plain text.
+let editorBoard = NSPasteboard.withUniqueName()
+app.summaryEditor.textView.copyBoard = editorBoard
+app.summaryEditor.textView.selectAll(nil)
+app.summaryEditor.textView.copy(nil)
+let editorMarkdown = app.summaryEditor.textView.string
+let editorHTML = String(decoding: editorBoard.data(forType: .html) ?? Data(), as: UTF8.self)
+verify(editorBoard.string(forType: .string) == editorMarkdown && editorBoard.data(forType: .rtf) != nil, "⌘C in the summary didn't copy rich text with its Markdown")
+verify(editorHTML.contains("<h1") && !editorHTML.contains("**") && !editorHTML.contains("## "), "⌘C in the summary copied Markdown marks into the formatted text")
+app.summaryEditor.textView.copyBoard = .general
+editorBoard.releaseGlobally()
 app.summaryEditor.textView.selectAll(nil)
 app.summaryEditor.textView.insertText(bodyBeforeMenu, replacementRange: app.summaryEditor.textView.selectedRange())
 verify(try app.flushNote() && store.note(askedID).bodyMarkdown == bodyBeforeMenu, "The summary didn't go back after the menu check")
