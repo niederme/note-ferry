@@ -991,21 +991,23 @@ final class MarkdownTextView: NSTextView {
     }
     override func didChangeText() { super.didChangeText(); md?.flushPendingReveal() }
 
-    /// Copy and Cut put the selection on the clipboard formatted, for Apple Notes, with its
-    /// Markdown as plain text. Pasting back here reads the Markdown, since this view is plain text.
+    /// Copies the selected source range. The app sets it to copy the selection formatted for
+    /// Apple Notes, with its Markdown as plain text; it returns false when nothing was copied.
+    /// Without it, Copy and Cut are the text view's own.
+    var copySelection: ((NSRange) -> Bool)?
+
     override func copy(_ sender: Any?) {
         let range = selectedRange()
-        guard range.length > 0, NSMaxRange(range) <= (string as NSString).length else { return super.copy(sender) }
-        let markdown = (string as NSString).substring(with: range)
-        if (try? NoteCopy.copySelection(markdown, to: copyBoard)) != true { super.copy(sender) }
+        guard let copySelection, range.length > 0 else { return super.copy(sender) }
+        if !copySelection(range) { NSSound.beep() }
     }
+    /// Cut deletes only after the copy succeeded, so a failed copy never loses the selection.
     override func cut(_ sender: Any?) {
-        guard isEditable, selectedRange().length > 0 else { return super.cut(sender) }
-        copy(sender)
-        insertText("", replacementRange: selectedRange())
+        let range = selectedRange()
+        guard let copySelection, isEditable, range.length > 0 else { return super.cut(sender) }
+        guard copySelection(range) else { NSSound.beep(); return }
+        insertText("", replacementRange: range)
     }
-    /// Tests copy to a private board.
-    var copyBoard: NSPasteboard = .general
 
     // MARK: Accessibility
     // VoiceOver gets the note as it reads, not as Markdown: every index it sees is in "rendered" space,

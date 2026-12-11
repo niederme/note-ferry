@@ -238,7 +238,24 @@ enum NoteRenderer {
         }
         guard structured else { return nil }
         // Serialize local rich text only; this does not load HTML or fetch images.
-        return try rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.html])
+        let data = try rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.html])
+        // AppKit's HTML drops a numbered list's starting number, which RTF keeps. Its <ol>
+        // tags come in the order the lists first appear, so each gets its list's start.
+        var starts: [Int] = [], seen = Set<ObjectIdentifier>()
+        rich.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: rich.length)) { value, _, _ in
+            for list in (value as? NSParagraphStyle)?.textLists ?? [] where seen.insert(ObjectIdentifier(list)).inserted {
+                if list.isOrdered { starts.append(list.startingItemNumber) }
+            }
+        }
+        guard starts.contains(where: { $0 != 1 }) else { return data }
+        var html = String(decoding: data, as: UTF8.self), output = "", index = 0
+        while let tag = html.range(of: "<ol") {
+            output += html[..<tag.upperBound]
+            if index < starts.count, starts[index] != 1 { output += " start=\"\(starts[index])\"" }
+            index += 1
+            html = String(html[tag.upperBound...])
+        }
+        return Data((output + html).utf8)
     }
 
     static func previewText(_ rich: NSAttributedString) -> NSAttributedString {

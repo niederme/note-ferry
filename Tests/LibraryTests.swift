@@ -491,6 +491,29 @@ extension CoreTests {
         func tagged(_ tag: String, _ html: String) -> String? { html.range(of: "<\(tag)").flatMap { start in html.range(of: "</\(tag)>", range: start.upperBound..<html.endIndex).map { String(html[start.upperBound..<$0.lowerBound]) } } }
         check(tagged("h1", headingHTML)?.contains("20261204 Plan") == true && tagged("h2", headingHTML)?.contains("Key takeaways") == true, "Copy didn't mark the title and section as headings")
         check(headingHTML.contains("<ul") && headingHTML.contains("<li") && headingHTML.contains("Owner:") && !headingHTML.contains("<h3"), "Copy's HTML lost the list or marked body text as a heading")
+        // A selection in the summary editor keeps the formatting it has in the whole note.
+        func selected(_ note: String, _ text: String, from offset: Int = 0) throws -> NSAttributedString? {
+            var range = (note as NSString).range(of: text); range.location += offset; range.length -= offset
+            return try NoteCopy.selection(of: note, range: range)
+        }
+        func isBold(_ rich: NSAttributedString?) -> Bool { rich.map { NSFontManager.shared.traits(of: $0.attribute(.font, at: 0, effectiveRange: nil) as! NSFont).contains(.boldFontMask) } ?? false }
+        func headerLevel(_ rich: NSAttributedString?) -> Int { (rich?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.headerLevel ?? 0 }
+        let sentence = "# Plan\n\nWe say **owner** next, then a snippet here.\n\n| Name | Role |\n| --- | --- |\n| Sam | Owner |\n"
+        let word = try selected(sentence, "owner")
+        check(word?.string == "owner" && isBold(word) && headerLevel(word) == 0, "A bold word copied alone lost its bold")
+        let marked = try selected(sentence, "**owner**")
+        check(marked?.string == "owner" && isBold(marked) && headerLevel(marked) == 0, "A bold word copied with its marks became a heading or kept its marks")
+        let intoMark = try selected(sentence, "**owner**", from: 1)
+        check(intoMark?.string == "owner" && isBold(intoMark), "A selection starting inside ** copied a stray mark")
+        let snippet = try selected(sentence, "snippet")
+        check(snippet?.string == "snippet" && !isBold(snippet), "A word copied from mid-sentence gained a line break or formatting")
+        let row = try selected(sentence, "| Sam | Owner |")
+        let rowStyle = row?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        check(row?.string.contains("|") == false && row?.string.contains("Sam") == true && rowStyle?.textBlocks.contains { $0 is NSTextTableBlock } == true, "A table row copied alone became pipes")
+        let line = try selected(sentence, "# Plan\n")
+        check(line?.string.hasPrefix("Plan") == true && headerLevel(line) == 1, "A whole heading line copied lost its heading")
+        // Numbered lists keep their starting number in the HTML, as in RTF.
+        check(try NoteCopy.copy("# Header\n\n4. alpha\n5. bravo", to: board) && String(decoding: board.data(forType: .html) ?? Data(), as: UTF8.self).contains("<ol start=\"4\""), "Copy's HTML renumbered a list that starts at 4")
         check(try NoteCopy.copy("Just a paragraph.\n\n- and a list", to: board) && board.data(forType: .html) == nil, "Copy wrote HTML for a note with no headings or tables")
         check(try NoteCopy.copyMarkdown(markdown, to: board) && board.string(forType: .string) == markdown && board.data(forType: .rtf) == nil, "Copy Markdown did not write raw Markdown only")
         let table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
