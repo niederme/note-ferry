@@ -512,6 +512,23 @@ extension CoreTests {
         check(row?.string.contains("|") == false && row?.string.contains("Sam") == true && rowStyle?.textBlocks.contains { $0 is NSTextTableBlock } == true, "A table row copied alone became pipes")
         let line = try selected(sentence, "# Plan\n")
         check(line?.string.hasPrefix("Plan") == true && headerLevel(line) == 1, "A whole heading line copied lost its heading")
+        // Checklist rows keep their boxes, a partly selected numbered list keeps its numbers,
+        // and moving an edge out of emphasis never adds characters (PR 51 follow-up review).
+        let tasks = "- [x] checked\n- [ ] unchecked"
+        check(try NoteCopy.selection(of: tasks, range: NSRange(location: 0, length: (tasks as NSString).length))?.string.hasPrefix("☑") == true, "A copied checklist lost its first checkbox")
+        check(try selected(tasks, "- [x] checked")?.string.hasPrefix("☑") == true, "A copied checklist row lost its checkbox")
+        let numbered = "4. alpha\n5. bravo"
+        let bravo = try selected(numbered, "5. bravo")
+        check((bravo?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.textLists.last?.startingItemNumber == 5, "A copied list item took the list's first number")
+        check(String(decoding: try NoteRenderer.rtf(bravo!), as: UTF8.self).contains("levelstartat5"), "A copied list item's RTF took the list's first number")
+        let headedList = "# Steps\n\n4. alpha\n5. bravo"
+        let headedBravo = try NoteCopy.selection(of: headedList, range: NSRange(location: 0, length: (headedList as NSString).length - 8))
+        check(headedBravo != nil, "A heading and list item couldn't be copied")
+        let lastItem = try NoteCopy.selection(of: headedList, range: (headedList as NSString).range(of: "5. bravo"))
+        let withHeading = NSMutableAttributedString(attributedString: try NoteCopy.selection(of: headedList, range: (headedList as NSString).range(of: "# Steps"))!)
+        withHeading.append(NSAttributedString(string: "\n")); withHeading.append(lastItem!)
+        check(String(decoding: try NoteRenderer.html(withHeading) ?? Data(), as: UTF8.self).contains("<ol start=\"5\""), "A copied list item's HTML took the list's first number")
+        check(try selected("one_foo__bar", "foo_")?.string == "foo_", "Moving the selection out of a mark run copied extra characters")
         // Numbered lists keep their starting number in the HTML, as in RTF.
         check(try NoteCopy.copy("# Header\n\n4. alpha\n5. bravo", to: board) && String(decoding: board.data(forType: .html) ?? Data(), as: UTF8.self).contains("<ol start=\"4\""), "Copy's HTML renumbered a list that starts at 4")
         check(try NoteCopy.copy("Just a paragraph.\n\n- and a list", to: board) && board.data(forType: .html) == nil, "Copy wrote HTML for a note with no headings or tables")

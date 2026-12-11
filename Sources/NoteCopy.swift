@@ -34,11 +34,68 @@ enum NoteCopy {
         let text = rendered.string as NSString
         let first = text.range(of: open), last = text.range(of: close)
         guard first.location != NSNotFound, last.location != NSNotFound, last.location > first.location else { return nil }
+        // A selection from the start of a line takes what the line's marker renders as, such as
+        // a checklist's ☐ or ☑, from the start of its paragraph.
+        let fromLineStart = range.location <= linePrefixEnd(source, range.location)
+        let from = fromLineStart ? text.paragraphRange(for: first).location : NSMaxRange(first)
         let result = NSMutableAttributedString(attributedString: rendered.attributedSubstring(
-            from: NSRange(location: NSMaxRange(first), length: last.location - NSMaxRange(first))))
-        guard result.length > 0, !(result.string.contains(open) || result.string.contains(close)) else { return nil }
+            from: NSRange(location: from, length: last.location - from)))
+        result.mutableString.replaceOccurrences(of: open, with: "", options: [], range: NSRange(location: 0, length: result.length))
+        guard result.length > 0, !result.string.contains(close) else { return nil }
+        // Marks taken in only to keep emphasis whole are dropped when they showed as text,
+        // as in one_foo__bar, so nothing outside the selection is copied.
+        if NSMaxRange(range) < end {
+            let added = source.substring(with: NSRange(location: NSMaxRange(range), length: end - NSMaxRange(range)))
+            if result.string.hasSuffix(added) { result.deleteCharacters(in: NSRange(location: result.length - (added as NSString).length, length: (added as NSString).length)) }
+        }
+        if start < range.location {
+            let added = source.substring(with: NSRange(location: start, length: range.location - start))
+            if result.string.hasPrefix(added) { result.deleteCharacters(in: NSRange(location: 0, length: (added as NSString).length)) }
+        }
+        guard result.length > 0 else { return nil }
+        renumberLists(result, before: text.paragraphRange(for: first).location, in: rendered)
         return result
     }
+
+    /// A numbered list's selected items keep their numbers: each list in the selection starts
+    /// at its first selected item, counted the way the note numbers it.
+    private static func renumberLists(_ result: NSMutableAttributedString, before end: Int, in note: NSAttributedString) {
+        var counts: [ObjectIdentifier: Int] = [:]
+        let text = note.string as NSString
+        var location = 0
+        while location < end {
+            let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
+            if let list = (note.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)?.textLists.last {
+                counts[ObjectIdentifier(list), default: 0] += 1
+            }
+            location = NSMaxRange(paragraph)
+        }
+        var replacements: [ObjectIdentifier: NSTextList] = [:]
+        result.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: result.length)) { value, range, _ in
+            guard let style = value as? NSParagraphStyle, !style.textLists.isEmpty,
+                  style.textLists.contains(where: { counts[ObjectIdentifier($0)] != nil }) else { return }
+            let lists = style.textLists.map { list -> NSTextList in
+                guard let skipped = counts[ObjectIdentifier(list)] else { return list }
+                if let done = replacements[ObjectIdentifier(list)] { return done }
+                let copy = NSTextList(markerFormat: list.markerFormat, options: 0)
+                copy.startingItemNumber = list.startingItemNumber + skipped
+                replacements[ObjectIdentifier(list)] = copy
+                return copy
+            }
+            let changed = style.mutableCopy() as! NSMutableParagraphStyle
+            changed.textLists = lists
+            result.addAttribute(.paragraphStyle, value: changed, range: range)
+        }
+    }
+
+    /// Where the Markdown marker at the start of the line holding `location` ends.
+    private static func linePrefixEnd(_ source: NSString, _ location: Int) -> Int {
+        let line = source.lineRange(for: NSRange(location: min(location, max(source.length - 1, 0)), length: 0))
+        let prefix = (source.substring(with: line) as NSString).range(of: linePrefix, options: .regularExpression)
+        return line.location + (prefix.location == NSNotFound ? 0 : prefix.length)
+    }
+
+    private static let linePrefix = "^ {0,3}(?:>\\s?)*(?:#{1,6}[ \\t]+|[-*+][ \\t]+(?:\\[[ xX]\\][ \\t]+)?|\\d{1,9}[.)][ \\t]+(?:\\[[ xX]\\][ \\t]+)?|\\|[ \\t]*)?"
 
     /// Moves a selection edge out of Markdown syntax: past a line's heading, list, quote, task or
     /// table-cell marker, and out of a run of emphasis marks, so the mark doesn't break either.

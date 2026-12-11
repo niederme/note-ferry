@@ -788,6 +788,7 @@ verify(app.window.firstResponder === editor, "The editor isn't focused when the 
 append("\n\n## Added by hand\n- Bring name tags, see https://example.com/tags", to: editor)
 verify(app.resultMarkdown == editor.string && app.resultMarkdown!.hasSuffix("https://example.com/tags"), "An edit didn't update the note's Markdown")
 verify(app.bodyAutosaver?.hasUnsavedChanges == true, "Editing the summary didn't queue a save")
+verify(app.privacy.stringValue.hasSuffix(" · Edited"), "The bottom bar didn't add Edited after the first change")
 let editRevertItem = NSMenuItem(title: "Revert", action: #selector(AppDelegate.revertToGeneratedSummary), keyEquivalent: "")
 verify(app.validateMenuItem(editRevertItem), "Revert to Generated isn't offered while an edit is still saving")
 let bodyDeadline = Date().addingTimeInterval(3)
