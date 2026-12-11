@@ -80,6 +80,7 @@ extension AppDelegate {
         resultMarkdown = markdown
         rich = nil
         bodyAutosaver?.update(BodyDraft(noteID: id, markdown: markdown))
+        refreshEditedLabel()
     }
 
     /// The rich text Copy summary puts on the clipboard. An edited summary is rendered from its

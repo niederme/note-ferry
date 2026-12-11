@@ -529,6 +529,34 @@ app.showNoteViewFromMenu(viewItem("2"))
 verify(app.showingQuestions, "View > Show Context didn't show Context")
 app.showNoteViewFromMenu(viewItem("3"))
 verify(app.mode == .result && !app.summaryEditor.scrollView.isHidden && app.window.firstResponder === app.summaryEditor.textView, "View > Show Summary didn't show the summary with the caret in it")
+// ⌘C in the summary copies it formatted for Apple Notes, with its Markdown as plain text,
+// and Restore Previous Clipboard still brings back what was there first (PR 51 review).
+let editorBoard = NSPasteboard.withUniqueName()
+editorBoard.clearContents()
+let original = NSPasteboardItem(); original.setString("Original clipboard", forType: .string)
+let originalExtra = NSPasteboardItem(); originalExtra.setData(Data([1, 2, 3]), forType: NSPasteboard.PasteboardType("me.nieder.test.binary"))
+editorBoard.writeObjects([original, originalExtra])
+app.clipboard = editorBoard
+app.copySummary()
+app.summaryEditor.textView.selectAll(nil)
+app.summaryEditor.textView.copy(nil)
+let editorMarkdown = app.summaryEditor.textView.string
+let editorHTML = String(decoding: editorBoard.data(forType: .html) ?? Data(), as: UTF8.self)
+verify(editorBoard.string(forType: .string) == editorMarkdown && editorBoard.data(forType: .rtf) != nil, "⌘C in the summary didn't copy rich text with its Markdown")
+verify(editorHTML.contains("<h1") && !editorHTML.contains("**") && !editorHTML.contains("## "), "⌘C in the summary copied Markdown marks into the formatted text")
+verify(app.lastWrite == editorBoard.changeCount && app.validateMenuItem(NSMenuItem(title: "", action: #selector(AppDelegate.restoreClipboard), keyEquivalent: "")), "Restore isn't offered after ⌘C in the summary")
+app.copySummary()
+app.restoreClipboard()
+verify(editorBoard.pasteboardItems?.count == 2 && editorBoard.string(forType: .string) == "Original clipboard" && editorBoard.pasteboardItems?.last?.data(forType: NSPasteboard.PasteboardType("me.nieder.test.binary")) == Data([1, 2, 3]), "Restore didn't bring back the clipboard from before the first copy")
+// Cut keeps the selection when nothing could be copied.
+let workingCopy = app.summaryEditor.textView.copySelection
+app.summaryEditor.textView.copySelection = { _ in false }
+app.summaryEditor.textView.setSelectedRange(NSRange(location: 0, length: 5))
+app.summaryEditor.textView.cut(nil)
+verify(app.summaryEditor.textView.string == editorMarkdown, "Cut deleted the selection though nothing was copied")
+app.summaryEditor.textView.copySelection = workingCopy
+app.clipboard = .general
+editorBoard.releaseGlobally()
 app.summaryEditor.textView.selectAll(nil)
 app.summaryEditor.textView.insertText(bodyBeforeMenu, replacementRange: app.summaryEditor.textView.selectedRange())
 verify(try app.flushNote() && store.note(askedID).bodyMarkdown == bodyBeforeMenu, "The summary didn't go back after the menu check")
@@ -760,6 +788,7 @@ verify(app.window.firstResponder === editor, "The editor isn't focused when the 
 append("\n\n## Added by hand\n- Bring name tags, see https://example.com/tags", to: editor)
 verify(app.resultMarkdown == editor.string && app.resultMarkdown!.hasSuffix("https://example.com/tags"), "An edit didn't update the note's Markdown")
 verify(app.bodyAutosaver?.hasUnsavedChanges == true, "Editing the summary didn't queue a save")
+verify(app.privacy.stringValue.hasSuffix(" · Edited"), "The bottom bar didn't add Edited after the first change")
 let editRevertItem = NSMenuItem(title: "Revert", action: #selector(AppDelegate.revertToGeneratedSummary), keyEquivalent: "")
 verify(app.validateMenuItem(editRevertItem), "Revert to Generated isn't offered while an edit is still saving")
 let bodyDeadline = Date().addingTimeInterval(3)

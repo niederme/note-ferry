@@ -158,6 +158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var sourceAutosaver: Autosaver<SourceDraft>?
     /// Edits to the open note's summary in the live editor (S15).
     var bodyAutosaver: Autosaver<BodyDraft>?
+    /// The clipboard Copy, Copy Markdown and Restore Previous Clipboard use. Tests use their own.
+    var clipboard: NSPasteboard = .general
     lazy var summaryEditor = LiveMarkdownEditor.make(frame: NSRect(x: 0, y: 0, width: 680, height: 400), scrollView: EditorScrollView())
     /// The note whose summary is in the live editor, or nil when the preview is showing.
     var editingSummaryNoteID: UUID?
@@ -294,6 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         let scroll = EditorScrollView()
         preview.delegate = self
         preview.copyFormattedSelection = { [weak self] in self?.copySelection() ?? false }
+        summaryEditor.textView.copySelection = { [weak self] range in self?.copyEditorSelection(range) ?? false }
         preview.prepareForPaste = { [weak self] in
             guard let self, self.mode == .result else { return true }
             // Pasting over a note's summary starts a new note; the summary stays in the library.
@@ -596,7 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         case #selector(revertToGeneratedSummary): return canRevertToGenerated
         case #selector(copyMarkdown): return mode == .result && resultMarkdown != nil
         case #selector(copyContext): return mode == .result && !resultContext.isEmpty && operation != .format
-        case #selector(restoreClipboard): return mode == .result && snapshot != nil && lastWrite == NSPasteboard.general.changeCount
+        case #selector(restoreClipboard): return mode == .result && snapshot != nil && lastWrite == clipboard.changeCount
         case #selector(toggleContext):
             item.title = contextExpanded ? "Hide Context Field" : "Show Context Field"
             return mode != .processing && !contextSection.isHidden
@@ -1290,29 +1293,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     @objc func copyMarkdown() {
         guard mode == .result, let resultMarkdown else { return }
         do {
-            let beforeCopy = ClipboardSnapshot(.general)
+            let beforeCopy = ClipboardSnapshot(clipboard)
             let backup = lastWrite == beforeCopy.changeCount ? snapshot : beforeCopy
-            guard try NoteCopy.copyMarkdown(resultMarkdown, to: .general, expectedChange: beforeCopy.changeCount) else {
+            guard try NoteCopy.copyMarkdown(resultMarkdown, to: clipboard, expectedChange: beforeCopy.changeCount) else {
                 detail.stringValue = "Your clipboard changed while copying. Choose Copy Markdown to try again."
                 return
             }
             snapshot = backup
-            lastWrite = NSPasteboard.general.changeCount; restoreButton.isHidden = snapshot == nil
+            lastWrite = clipboard.changeCount; restoreButton.isHidden = snapshot == nil
             detail.stringValue = "Markdown copied."
         } catch { showError(error) }
+    }
+    /// ⌘C and ⌘X in the summary editor: the selection formatted for Apple Notes, with its
+    /// Markdown as plain text. Restore Previous Clipboard still brings back what was there
+    /// before the first copy. False when nothing was copied, so Cut keeps the selection.
+    func copyEditorSelection(_ range: NSRange) -> Bool {
+        let markdown = summaryEditor.textView.string as NSString
+        guard range.length > 0, NSMaxRange(range) <= markdown.length else { return false }
+        let selected = markdown.substring(with: range)
+        do {
+            let beforeCopy = ClipboardSnapshot(clipboard)
+            let backup = lastWrite == beforeCopy.changeCount ? snapshot : beforeCopy
+            let copied: Bool
+            if let formatted = try? NoteCopy.selection(of: markdown as String, range: range) {
+                copied = try ClipboardOutput.write(formatted, to: clipboard, expectedChange: beforeCopy.changeCount, plainText: selected)
+            } else {
+                copied = try ClipboardOutput.writePlainText(selected, to: clipboard, expectedChange: beforeCopy.changeCount)
+            }
+            guard copied else {
+                detail.stringValue = "Your clipboard changed while copying. Copy again."
+                return false
+            }
+            snapshot = backup
+            lastWrite = clipboard.changeCount; restoreButton.isHidden = snapshot == nil
+            return true
+        } catch { showError(error); return false }
     }
     @objc func copySummary() {
         guard mode == .result else { return }
         do {
             guard let rich = try richForCopy() else { return }
-            let beforeCopy = ClipboardSnapshot(.general)
+            let beforeCopy = ClipboardSnapshot(clipboard)
             let backup = lastWrite == beforeCopy.changeCount ? snapshot : beforeCopy
-            guard try ClipboardOutput.write(rich, to: .general, expectedChange: beforeCopy.changeCount) else {
+            guard try ClipboardOutput.write(rich, to: clipboard, expectedChange: beforeCopy.changeCount) else {
                 detail.stringValue = "Your clipboard changed while copying. Choose \(copyButton.title) to try again."
                 return
             }
             snapshot = backup
-            lastWrite = NSPasteboard.general.changeCount; restoreButton.isHidden = snapshot == nil
+            lastWrite = clipboard.changeCount; restoreButton.isHidden = snapshot == nil
             detail.stringValue = "Copied. Paste into Apple Notes with ⌘V."
         } catch { showError(error) }
     }
@@ -1335,11 +1363,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
     @objc func restoreClipboard() {
         guard let snapshot else { return }
-        guard lastWrite == NSPasteboard.general.changeCount else {
+        guard lastWrite == clipboard.changeCount else {
             detail.stringValue = "Your clipboard has changed since the result was copied, so it was left alone."
             return
         }
-        if snapshot.restore(to: .general) {
+        if snapshot.restore(to: clipboard) {
             lastWrite = nil; restoreButton.isHidden = true
             detail.stringValue = "Previous clipboard restored."
         } else { detail.stringValue = "Couldn't restore the clipboard. The result is still available here." }
