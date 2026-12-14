@@ -56,7 +56,10 @@ enum MarkdownFormatter {
                 continue
             }
             switch block.kind {
-            case .heading(let level): size = level == 1 ? 24 : 17; bold = true; lists = []
+            case .heading(let level):
+                size = level == 1 ? 24 : 17; bold = true; lists = []
+                // Exported as <h1>–<h3>, which Apple Notes pastes as Title, Heading and Subheading.
+                paragraph.headerLevel = min(level, 3)
             case .list(let indent, let number):
                 while let last = lists.last, last.indent > indent { lists.removeLast() }
                 if let last = lists.last, last.indent == indent, last.ordered != (number != nil) { lists.removeLast() }

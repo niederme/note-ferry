@@ -991,6 +991,24 @@ final class MarkdownTextView: NSTextView {
     }
     override func didChangeText() { super.didChangeText(); md?.flushPendingReveal() }
 
+    /// Copies the selected source range. The app sets it to copy the selection formatted for
+    /// Apple Notes, with its Markdown as plain text; it returns false when nothing was copied.
+    /// Without it, Copy and Cut are the text view's own.
+    var copySelection: ((NSRange) -> Bool)?
+
+    override func copy(_ sender: Any?) {
+        let range = selectedRange()
+        guard let copySelection, range.length > 0 else { return super.copy(sender) }
+        if !copySelection(range) { NSSound.beep() }
+    }
+    /// Cut deletes only after the copy succeeded, so a failed copy never loses the selection.
+    override func cut(_ sender: Any?) {
+        let range = selectedRange()
+        guard let copySelection, isEditable, range.length > 0 else { return super.cut(sender) }
+        guard copySelection(range) else { NSSound.beep(); return }
+        insertText("", replacementRange: range)
+    }
+
     // MARK: Accessibility
     // VoiceOver gets the note as it reads, not as Markdown: every index it sees is in "rendered" space,
     // which is the source with every .mdSyntax character removed (revealed or not) and table pipes between

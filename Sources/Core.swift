@@ -180,13 +180,19 @@ enum NoteRenderer {
             if let paragraph { attributes[.paragraphStyle] = paragraph }
             result.append(NSAttributedString(string: string, attributes: attributes))
         }
+        /// Headings carry their level, so the clipboard's HTML marks them as Title and Heading.
+        func heading(_ level: Int) -> NSParagraphStyle {
+            let paragraph = style.mutableCopy() as! NSMutableParagraphStyle
+            paragraph.headerLevel = level
+            return paragraph
+        }
         func clean(_ text: String) -> String {
             text.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         }
         func section(_ title: String, _ items: [NoteItem]) {
             guard !items.isEmpty else { return }
             append("\n\n")
-            append(clean(title) + "\n", font: .boldSystemFont(ofSize: 17))
+            append(clean(title) + "\n", font: .boldSystemFont(ofSize: 17), paragraph: heading(2))
             append("\n")
             let list = NSTextList(markerFormat: .disc, options: 0)
             let paragraph = style.mutableCopy() as! NSMutableParagraphStyle
@@ -205,7 +211,7 @@ enum NoteRenderer {
             }
         }
         let title = date.map { NoteTitle.prefixed(clean(note.title), date: $0, timeZone: timeZone) } ?? clean(note.title)
-        append(title + "\n", font: .boldSystemFont(ofSize: 24))
+        append(title + "\n", font: .boldSystemFont(ofSize: 24), paragraph: heading(1))
         if !note.subtitle.isEmpty { append(clean(note.subtitle) + "\n") }
         section("Key takeaways", note.takeaways)
         section("Action items", note.actions)
@@ -219,16 +225,37 @@ enum NoteRenderer {
         try rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
     }
 
-    static func tableHTML(_ rich: NSAttributedString) throws -> Data? {
-        var hasTables = false
+    /// HTML for notes with headings or tables. RTF can't say a line is a heading, so Apple Notes
+    /// would paste it as bold body text; its HTML is <h1>–<h3>, which Notes keeps as Title,
+    /// Heading and Subheading. Tables only paste into Notes as HTML.
+    static func html(_ rich: NSAttributedString) throws -> Data? {
+        var structured = false
         rich.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: rich.length)) { value, _, stop in
-            if (value as? NSParagraphStyle)?.textBlocks.contains(where: { $0 is NSTextTableBlock }) == true {
-                hasTables = true; stop.pointee = true
+            guard let style = value as? NSParagraphStyle else { return }
+            if style.headerLevel > 0 || style.textBlocks.contains(where: { $0 is NSTextTableBlock }) {
+                structured = true; stop.pointee = true
             }
         }
-        guard hasTables else { return nil }
+        guard structured else { return nil }
         // Serialize local rich text only; this does not load HTML or fetch images.
-        return try rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.html])
+        let data = try rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.html])
+        // AppKit's HTML drops a numbered list's starting number, which RTF keeps. Its <ol>
+        // tags come in the order the lists first appear, so each gets its list's start.
+        var starts: [Int] = [], seen = Set<ObjectIdentifier>()
+        rich.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: rich.length)) { value, _, _ in
+            for list in (value as? NSParagraphStyle)?.textLists ?? [] where seen.insert(ObjectIdentifier(list)).inserted {
+                if list.isOrdered { starts.append(list.startingItemNumber) }
+            }
+        }
+        guard starts.contains(where: { $0 != 1 }) else { return data }
+        var html = String(decoding: data, as: UTF8.self), output = "", index = 0
+        while let tag = html.range(of: "<ol") {
+            output += html[..<tag.upperBound]
+            if index < starts.count, starts[index] != 1 { output += " start=\"\(starts[index])\"" }
+            index += 1
+            html = String(html[tag.upperBound...])
+        }
+        return Data((output + html).utf8)
     }
 
     static func previewText(_ rich: NSAttributedString) -> NSAttributedString {
@@ -333,13 +360,14 @@ enum ClipboardOutput {
         }
         return true
     }
-    static func write(_ rich: NSAttributedString, to board: NSPasteboard, expectedChange: Int? = nil) throws -> Bool {
+    /// `plainText` replaces the plain-text flavour, such as Markdown copied from the summary editor.
+    static func write(_ rich: NSAttributedString, to board: NSPasteboard, expectedChange: Int? = nil, plainText: String? = nil) throws -> Bool {
         let data = try NoteRenderer.rtf(rich) // Prepare everything before touching the clipboard.
-        let html = try NoteRenderer.tableHTML(rich)
+        let html = try NoteRenderer.html(rich)
         let item = NSPasteboardItem()
-        guard item.setData(data, forType: .rtf), item.setString(NoteRenderer.plainText(rich), forType: .string),
+        guard item.setData(data, forType: .rtf), item.setString(plainText ?? NoteRenderer.plainText(rich), forType: .string),
               item.setString("1", forType: marker) else { throw AppError.message("Couldn't prepare rich text. Your clipboard is unchanged.") }
-        if let html, !item.setData(html, forType: .html) { throw AppError.message("Couldn't prepare the table. Your clipboard is unchanged.") }
+        if let html, !item.setData(html, forType: .html) { throw AppError.message("Couldn't prepare the formatted note. Your clipboard is unchanged.") }
         if let expectedChange, expectedChange != board.changeCount { return false }
         let backup = ClipboardSnapshot(board)
         board.clearContents()

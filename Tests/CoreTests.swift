@@ -602,10 +602,10 @@ final class MockClaudeURLProtocol: URLProtocol {
         let plain = NoteRenderer.plainText(rich)
         check(plain.contains("Criterion\tWeight\tEvidence\nExperience\t35%\tShow a shipped app."), "Plain table fallback lost row/column separators")
         check(plain.contains("Atlas\tU\tU\tU\tU\tPending\t\n"), "Empty trailing table cell was discarded")
-        let html = try NoteRenderer.tableHTML(rich)!
+        let html = try NoteRenderer.html(rich)!
         let htmlText = String(decoding: html, as: UTF8.self)
         check(htmlText.contains("<table") && htmlText.contains("<td") && htmlText.contains("Verify ownership."), "HTML table clipboard representation lost structure")
-        let plainHTML = try NoteRenderer.tableHTML(try MarkdownFormatter.render("Plain text."))
+        let plainHTML = try NoteRenderer.html(try MarkdownFormatter.render("Plain text."))
         check(plainHTML == nil, "Ordinary rich text should retain its existing clipboard representations")
         check(plain.contains("☐\tReview the proposal.\n\n☑\tRecord the decision."), "Checklist state or item spacing lost")
         check(plain.contains("☑\tSend the follow-up."), "Uppercase checked state lost")
@@ -623,7 +623,13 @@ final class MockClaudeURLProtocol: URLProtocol {
         check(NoteRenderer.plainText(escaped).contains("A | B\tx|y"), "Escaped table pipe split a cell or changed code wording")
         check(NoteRenderer.plainText(escaped).contains("Extra\tvalue\tretained"), "Ragged table discarded extra cell contents")
         let notTable = try MarkdownFormatter.render("A | B\nnot | a delimiter")
-        let notTableHTML = try NoteRenderer.tableHTML(notTable)
+        let notTableHTML = try NoteRenderer.html(notTable)
+        let levels = try MarkdownFormatter.render("# One\n\n## Two\n\n### Three\n\n#### Four\n\n**Bold line**\n\nBody.")
+        func level(_ text: String) -> Int { (levels.attribute(.paragraphStyle, at: (levels.string as NSString).range(of: text).location, effectiveRange: nil) as? NSParagraphStyle)?.headerLevel ?? -1 }
+        check(level("One") == 1 && level("Two") == 2 && level("Three") == 3 && level("Four") == 3 && level("Bold line") == 2 && level("Body.") == 0, "Headings don't carry Title, Heading and Subheading levels")
+        let rendered = NoteRenderer.render(Summary(title: "Plan", subtitle: "Sub", takeaways: [NoteItem(label: "", text: "Ship it.")], actions: [], sections: [NoteSection(heading: "Notes", items: [NoteItem(label: "", text: "One.")])], openQuestions: [], uncertainties: []))
+        let renderedHTML = String(decoding: try NoteRenderer.html(rendered) ?? Data(), as: UTF8.self)
+        check(renderedHTML.range(of: "<h1[^>]*><b>[0-9 ]*Plan</b>", options: .regularExpression) != nil && renderedHTML.range(of: "<h2[^>]*><b>Notes</b>", options: .regularExpression) != nil && renderedHTML.range(of: "<h[1-3][^>]*>Sub", options: .regularExpression) == nil, "A rendered summary's title and sections aren't headings in its HTML")
         check(notTableHTML == nil && notTable.string.contains("A | B"), "Ordinary pipe-containing prose became a table")
         let nestedQuote = try MarkdownFormatter.render("> > **Nested quote**\n> >\n> > Continued.")
         check(nestedQuote.string.contains("Nested quote") && !nestedQuote.string.contains(">"), "Nested quote markers leaked into output")
