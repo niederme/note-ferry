@@ -189,19 +189,21 @@ enum NoteRenderer {
         func clean(_ text: String) -> String {
             text.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         }
-        func section(_ title: String, _ items: [NoteItem]) {
+        func section(_ title: String, _ items: [NoteItem], checklist: Bool = false) {
             guard !items.isEmpty else { return }
             append("\n\n")
             append(clean(title) + "\n", font: .boldSystemFont(ofSize: 17), paragraph: heading(2))
             append("\n")
             let list = NSTextList(markerFormat: .disc, options: 0)
             let paragraph = style.mutableCopy() as! NSMutableParagraphStyle
-            paragraph.textLists = [list]
+            paragraph.textLists = checklist ? [] : [list]
             paragraph.headIndent = 22
             paragraph.firstLineHeadIndent = 0
             paragraph.tabStops = [NSTextTab(textAlignment: .left, location: 8), NSTextTab(textAlignment: .left, location: 22)]
             paragraph.defaultTabInterval = 22
+            if checklist { paragraph.tabStops = [NSTextTab(textAlignment: .left, location: 22)] }
             for (index, item) in items.enumerated() {
+                if checklist { append("☐\t", paragraph: paragraph) }
                 if !clean(item.label).isEmpty {
                     append(clean(item.label) + ": ", font: .boldSystemFont(ofSize: 14), paragraph: paragraph)
                 }
@@ -214,7 +216,7 @@ enum NoteRenderer {
         append(title + "\n", font: .boldSystemFont(ofSize: 24), paragraph: heading(1))
         if !note.subtitle.isEmpty { append(clean(note.subtitle) + "\n") }
         section("Key takeaways", note.takeaways)
-        section("Action items", note.actions)
+        section("Action items", note.actions, checklist: true)
         for topic in note.sections { section(topic.heading, topic.items) }
         section("Open questions", note.openQuestions)
         section("Transcription notes", note.uncertainties)
