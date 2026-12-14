@@ -529,6 +529,39 @@ extension CoreTests {
         withHeading.append(NSAttributedString(string: "\n")); withHeading.append(lastItem!)
         check(String(decoding: try NoteRenderer.html(withHeading) ?? Data(), as: UTF8.self).contains("<ol start=\"5\""), "A copied list item's HTML took the list's first number")
         check(try selected("one_foo__bar", "foo_")?.string == "foo_", "Moving the selection out of a mark run copied extra characters")
+        // Copy also writes Apple Notes' own format, so Notes pastes native Title, Heading,
+        // Subheading, list and checklist styles instead of bold body text.
+        func fields(_ data: Data) -> [(Int, UInt64, Data)] {
+            var out: [(Int, UInt64, Data)] = [], bytes = [UInt8](data), i = 0
+            func varint() -> UInt64 { var r: UInt64 = 0, s: UInt64 = 0; while true { let c = bytes[i]; i += 1; r |= UInt64(c & 0x7f) << s; s += 7; if c < 0x80 { return r } } }
+            while i < bytes.count {
+                let key = varint()
+                if key & 7 == 0 { out.append((Int(key >> 3), varint(), Data())) }
+                else { let n = Int(varint()); out.append((Int(key >> 3), 0, Data(bytes[i..<i + n]))); i += n }
+            }
+            return out
+        }
+        let notesNote = "# Title\n\n## Heading\n\n### Sub\n\nBody **bold**\n\n- dot\n\n1. num\n\n- [x] done"
+        check(try NoteCopy.copy(notesNote, to: board) && board.data(forType: NotesRichText.type) != nil, "Copy didn't write Apple Notes' own format")
+        let notesRich = try NoteCopy.rich(notesNote)
+        let notesProto = fields(NotesRichText.protobuf(notesRich)!)
+        let notesText = String(decoding: notesProto.first { $0.0 == 2 }!.2, as: UTF8.self)
+        var styleOf: [String: Int] = [:], checked = false, boldBody = false, position = 0
+        for run in notesProto where run.0 == 5 {
+            let parts = fields(run.2)
+            let length = Int(parts.first { $0.0 == 1 }!.1)
+            let piece = String((notesText as NSString).substring(with: NSRange(location: position, length: length)))
+            position += length
+            let paragraph = fields(parts.first { $0.0 == 2 }!.2)
+            let style = paragraph.first { $0.0 == 1 }.map { Int($0.1) } ?? -1
+            if let word = piece.split(whereSeparator: \.isWhitespace).first.map(String.init), styleOf[word] == nil { styleOf[word] = style }
+            if let box = paragraph.first(where: { $0.0 == 5 }) { checked = fields(box.2).contains { $0.0 == 2 && $0.1 == 1 } }
+            if piece == "bold", parts.contains(where: { $0.0 == 5 && $0.1 == 1 }) { boldBody = true }
+        }
+        check(position == (notesText as NSString).length && !notesText.contains("☑"), "Notes' format didn't cover the note's text exactly")
+        check(styleOf["Title"] == 0 && styleOf["Heading"] == 1 && styleOf["Sub"] == 2 && styleOf["Body"] == -1, "Notes' format lost the title or heading styles")
+        check(styleOf["dot"] == 100 && styleOf["num"] == 102 && styleOf["done"] == 103 && checked && boldBody, "Notes' format lost lists, a checked box or bold")
+        check(NotesRichText.data(try NoteCopy.rich("| A | B |\n| --- | --- |\n| 1 | 2 |")) == nil, "Notes' format was written for a table it can't hold")
         // Numbered lists keep their starting number in the HTML, as in RTF.
         check(try NoteCopy.copy("# Header\n\n4. alpha\n5. bravo", to: board) && String(decoding: board.data(forType: .html) ?? Data(), as: UTF8.self).contains("<ol start=\"4\""), "Copy's HTML renumbered a list that starts at 4")
         check(try NoteCopy.copy("Just a paragraph.\n\n- and a list", to: board) && board.data(forType: .html) == nil, "Copy wrote HTML for a note with no headings or tables")

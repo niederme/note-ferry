@@ -368,6 +368,10 @@ enum ClipboardOutput {
         guard item.setData(data, forType: .rtf), item.setString(plainText ?? NoteRenderer.plainText(rich), forType: .string),
               item.setString("1", forType: marker) else { throw AppError.message("Couldn't prepare rich text. Your clipboard is unchanged.") }
         if let html, !item.setData(html, forType: .html) { throw AppError.message("Couldn't prepare the formatted note. Your clipboard is unchanged.") }
+        // Notes keeps its own Title, Heading, list and checklist styles only from its own format.
+        if let notes = NotesRichText.data(rich), !item.setData(notes, forType: NotesRichText.type) {
+            throw AppError.message("Couldn't prepare the formatted note. Your clipboard is unchanged.")
+        }
         if let expectedChange, expectedChange != board.changeCount { return false }
         let backup = ClipboardSnapshot(board)
         board.clearContents()
@@ -493,5 +497,130 @@ final class CodexRunner: @unchecked Sendable {
         }
         if let usage = usageReader.usage { onUsage(usage) }
         return data
+    }
+}
+
+/// Apple Notes' own clipboard format, `com.apple.notes.richtext`. Notes only keeps its native
+/// Title, Heading, Subheading, list and checklist styles when pasting this; from RTF or HTML it
+/// pastes bold body text. Undocumented: an NSKeyedArchiver archive of ICNotePasteboardData whose
+/// `attributedStringData` is Notes' protobuf string (field 2 the text, field 5 attribute runs).
+/// Written alongside RTF and HTML, so a Notes that doesn't read it still gets those.
+enum NotesRichText {
+    static let type = NSPasteboard.PasteboardType("com.apple.notes.richtext")
+
+    /// nil when the note holds something this format isn't written for, such as a table.
+    static func data(_ rich: NSAttributedString) -> Data? {
+        guard let proto = protobuf(rich) else { return nil }
+        let archiver = NSKeyedArchiver(requiringSecureCoding: false)
+        archiver.setClassName("ICNotePasteboardData", for: PasteboardData.self)
+        archiver.setClassName("ICDataPersister", for: DataPersister.self)
+        archiver.encode(PasteboardData(proto), forKey: NSKeyedArchiveRootObjectKey)
+        archiver.finishEncoding()
+        return archiver.encodedData
+    }
+
+    // MARK: The protobuf
+
+    static func protobuf(_ rich: NSAttributedString) -> Data? {
+        let source = rich.string as NSString
+        var text = "", runs = Data()
+        var location = 0
+        while location < source.length {
+            let paragraphRange = source.paragraphRange(for: NSRange(location: location, length: 0))
+            location = NSMaxRange(paragraphRange)
+            let style = rich.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle
+            if style?.textBlocks.contains(where: { $0 is NSTextTableBlock }) == true { return nil }
+            var paragraph = Message()
+            var content = paragraphRange
+            // Checklists are rendered as ☐ or ☑ and a tab; Notes draws its own box.
+            let line = source.substring(with: paragraphRange)
+            if line.hasPrefix("☐\t") || line.hasPrefix("☑\t") {
+                paragraph.varint(1, 103)
+                var checklist = Message()
+                checklist.bytes(1, uuid())
+                checklist.varint(2, line.hasPrefix("☑") ? 1 : 0)
+                paragraph.message(5, checklist)
+                content = NSRange(location: paragraphRange.location + 2, length: paragraphRange.length - 2)
+            } else if let level = style?.headerLevel, level > 0 {
+                paragraph.varint(1, UInt64(min(level, 3) - 1))  // Title, Heading, Subheading
+            } else if let list = style?.textLists.last {
+                paragraph.varint(1, list.isOrdered ? 102 : 100)
+                if let count = style?.textLists.count, count > 1 { paragraph.varint(4, UInt64(count - 1)) }
+            } else if let font = rich.attribute(.font, at: paragraphRange.location, effectiveRange: nil) as? NSFont,
+                      font.isFixedPitch, paragraphRange.length > 1 {
+                paragraph.varint(1, 4)  // Monospaced
+            }
+            paragraph.varint(2, 0)
+            paragraph.bytes(9, uuid())
+            // One run for each stretch with the same inline formatting.
+            rich.enumerateAttributes(in: content, options: []) { attributes, range, _ in
+                let piece = source.substring(with: range)
+                text += piece
+                var run = Message()
+                run.varint(1, UInt64((piece as NSString).length))
+                run.message(2, paragraph)
+                if let font = attributes[.font] as? NSFont {
+                    let traits = NSFontManager.shared.traits(of: font)
+                    let weight = (traits.contains(.boldFontMask) ? 1 : 0) + (traits.contains(.italicFontMask) ? 2 : 0)
+                    if weight > 0 { run.varint(5, UInt64(weight)) }
+                }
+                if let underline = attributes[.underlineStyle] as? Int, underline != 0, attributes[.link] == nil { run.varint(6, 1) }
+                if let strike = attributes[.strikethroughStyle] as? Int, strike != 0 { run.varint(7, 1) }
+                if let link = attributes[.link] as? URL { run.string(9, link.absoluteString) }
+                else if let link = attributes[.link] as? String { run.string(9, link) }
+                runs.append(Message.field(5, run.data))
+            }
+        }
+        var string = Message()
+        string.string(2, text)
+        string.data.append(runs)
+        return string.data
+    }
+
+    private static func uuid() -> Data {
+        withUnsafeBytes(of: UUID().uuid) { Data($0) }
+    }
+
+    struct Message {
+        var data = Data()
+        static func key(_ field: Int, _ wire: UInt64) -> Data { varint(UInt64(field) << 3 | wire) }
+        static func varint(_ value: UInt64) -> Data {
+            var value = value, out = Data()
+            repeat {
+                var byte = UInt8(value & 0x7f); value >>= 7
+                if value != 0 { byte |= 0x80 }
+                out.append(byte)
+            } while value != 0
+            return out
+        }
+        static func field(_ field: Int, _ bytes: Data) -> Data { key(field, 2) + varint(UInt64(bytes.count)) + bytes }
+        mutating func varint(_ field: Int, _ value: UInt64) { data += Self.key(field, 0) + Self.varint(value) }
+        mutating func bytes(_ field: Int, _ bytes: Data) { data += Self.field(field, bytes) }
+        mutating func string(_ field: Int, _ value: String) { bytes(field, Data(value.utf8)) }
+        mutating func message(_ field: Int, _ message: Message) { bytes(field, message.data) }
+    }
+
+    // MARK: The archive's classes, under Notes' names
+
+    @objc(NFNotePasteboardData) private final class PasteboardData: NSObject, NSCoding {
+        let proto: Data
+        init(_ proto: Data) { self.proto = proto }
+        required init?(coder: NSCoder) { nil }
+        func encode(with coder: NSCoder) {
+            coder.encode(NSMutableData(data: proto), forKey: "attributedStringData")
+            coder.encode(DataPersister(), forKey: "dataPersister")
+        }
+    }
+
+    @objc(NFDataPersister) private final class DataPersister: NSObject, NSCoding {
+        override init() {}
+        required init?(coder: NSCoder) { nil }
+        func encode(with coder: NSCoder) {
+            coder.encode(0, forKey: "accumulatedDataSize")
+            coder.encode(NSMutableArray(), forKey: "allURLs")
+            coder.encode(FileManager.default.temporaryDirectory as NSURL, forKey: "cacheDirectoryURL")
+            coder.encode(NSMutableDictionary(), forKey: "identifierToDataDictionary")
+            coder.encode(UUID().uuidString, forKey: "objectIdentifier")
+        }
     }
 }
