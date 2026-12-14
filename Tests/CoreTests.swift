@@ -152,9 +152,22 @@ final class MockClaudeURLProtocol: URLProtocol {
         let heading = (decoded.string as NSString).range(of: "Action items")
         let font = decoded.attribute(.font, at: heading.location, effectiveRange: nil) as! NSFont
         check(NSFontManager.shared.traits(of: font).contains(.boldFontMask), "Section heading is not bold")
-        let bullet = (decoded.string as NSString).range(of: "Maya")
+        let bullet = (decoded.string as NSString).range(of: "Focus on the core")
         let paragraph = decoded.attribute(.paragraphStyle, at: bullet.location, effectiveRange: nil) as! NSParagraphStyle
         check(!paragraph.textLists.isEmpty, "Bullet is decorative rather than a native list after RTF round trip")
+        // Action items are an unchecked checklist, in the rendered note and its Markdown.
+        let action = (rendered.string as NSString).range(of: "Maya")
+        let actionLine = (rendered.string as NSString).substring(with: (rendered.string as NSString).lineRange(for: action))
+        let actionStyle = rendered.attribute(.paragraphStyle, at: action.location, effectiveRange: nil) as! NSParagraphStyle
+        check(actionLine.hasPrefix("☐\t") && actionStyle.textLists.isEmpty, "Action items aren't a checklist")
+        // Generated action items are tasks in Notes' format: their ☐ becomes Notes' own box.
+        let notesProto = [UInt8](NotesRichText.protobuf(rendered)!)
+        var textLength = 0, shift = 0, cursor = 1
+        while true { let byte = Int(notesProto[cursor]); cursor += 1; textLength |= (byte & 0x7f) << shift; shift += 7; if byte < 0x80 { break } }
+        let notesText = String(decoding: notesProto[cursor..<cursor + textLength], as: UTF8.self)
+        check(notesProto[0] == 0x12 && notesText.contains("Maya") && !notesText.contains("☐"), "Generated action items aren't tasks in Notes' format")
+        let actionMarkdown = SummaryMarkdown.markdown(note)
+        check(actionMarkdown.contains("## Action items\n\n- [ ] ") && !actionMarkdown.contains("## Key takeaways\n\n- [ ]"), "Only action items should be Markdown tasks")
         let spacer = decoded.attribute(.paragraphStyle, at: heading.location - 1, effectiveRange: nil) as! NSParagraphStyle
         check(spacer.textLists.isEmpty, "Blank paragraph accidentally continued the list")
         check(spacer.paragraphSpacing == 0 && spacer.paragraphSpacingBefore == 0, "Spacing must use empty paragraphs")
@@ -282,7 +295,7 @@ final class MockClaudeURLProtocol: URLProtocol {
         let copied = try ClipboardOutput.write(rendered, to: board)
         check(copied && board.data(forType: .rtf) != nil && board.types!.contains(ClipboardOutput.marker), "Rich clipboard representations missing")
         check(board.string(forType: .string) == NoteRenderer.plainText(rendered), "Plain text fallback differs")
-        check(NoteRenderer.plainText(rendered).contains("• Maya: "), "Plain text fallback lost bullet markers")
+        check(NoteRenderer.plainText(rendered).contains("☐\tMaya: "), "Plain text fallback lost checklist markers")
         check(NoteRenderer.plainText(rendered).contains("deferred.\n\n• Evidence:"), "Plain text fallback lost bullet spacing")
         check(snapshot.restore(to: board) && board.string(forType: .string) == validSource, "Restore did not preserve original text")
         let formatCopied = try ClipboardOutput.write(formatted, to: board)

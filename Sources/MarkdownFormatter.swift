@@ -97,11 +97,18 @@ enum MarkdownFormatter {
                 : inline(text, size: size, bold: bold)
             let styled = NSMutableAttributedString(attributedString: rich)
             styled.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: styled.length))
+            // What the block is, for Apple Notes' own format, which can't infer it from indents and fonts.
+            var semantics: [NSAttributedString.Key: Any] = [:]
+            if block.quoteDepth > 0 { semantics[NotesRichText.quoteDepth] = block.quoteDepth }
+            if case .task = block.kind { semantics[NotesRichText.taskDepth] = taskIndents.count - 1 }
+            if code { semantics[NotesRichText.codeBlock] = true }
+            styled.addAttributes(semantics, range: NSRange(location: 0, length: styled.length))
+            if case .task = block.kind { styled.addAttribute(NotesRichText.taskMarker, value: true, range: NSRange(location: 0, length: 2)) }
             result.append(styled)
             var ending = "\n"
             if case .list = block.kind, index + 1 < blocks.count, case .list = blocks[index + 1].kind { ending = "\u{2028}\n" }
             if case .task = block.kind, index + 1 < blocks.count, case .task = blocks[index + 1].kind { ending = "\u{2028}\n" }
-            result.append(NSAttributedString(string: ending, attributes: [.font: NSFont.systemFont(ofSize: size), .paragraphStyle: paragraph]))
+            result.append(NSAttributedString(string: ending, attributes: [.font: NSFont.systemFont(ofSize: size), .paragraphStyle: paragraph].merging(semantics) { $1 }))
         }
         guard !result.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AppError.message("There’s no text to format. Your clipboard is unchanged.")

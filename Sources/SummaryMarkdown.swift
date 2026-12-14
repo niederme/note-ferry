@@ -14,17 +14,18 @@ enum SummaryMarkdown {
         // A paragraph on the line right under the title renders with no gap, as NoteRenderer does.
         if !clean(note.subtitle).isEmpty { heading += "\n" + escape(clean(note.subtitle), lineStart: true) }
         blocks.append(heading)
-        func section(_ title: String, _ items: [NoteItem]) {
+        // Action items are unchecked tasks, so Notes shows them as a checklist.
+        func section(_ title: String, _ items: [NoteItem], checklist: Bool = false) {
             guard !items.isEmpty else { return }
             blocks.append("## " + escape(clean(title), lineStart: false))
             blocks.append(items.map { item in
                 let label = clean(item.label)
                 let text = escape(clean(item.text), lineStart: label.isEmpty)
-                return "- " + (label.isEmpty ? text : "**" + escape(label, lineStart: false) + ":** " + text)
+                return (checklist ? "- [ ] " : "- ") + (label.isEmpty ? text : "**" + escape(label, lineStart: false) + ":** " + text)
             }.joined(separator: "\n"))
         }
         section("Key takeaways", note.takeaways)
-        section("Action items", note.actions)
+        section("Action items", note.actions, checklist: true)
         for topic in note.sections { section(topic.heading, topic.items) }
         section("Open questions", note.openQuestions)
         section("Transcription notes", note.uncertainties)
