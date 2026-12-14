@@ -564,6 +564,7 @@ extension AppDelegate {
         switch id {
         case ProviderID.appleIntelligence: return SummaryProvider.apple.displayName
         case ProviderID.claude: return SummaryProvider.claude.displayName
+        case ProviderID.openAI: return SummaryProvider.openAI.displayName
         default: return SummaryProvider.codex.displayName
         }
     }

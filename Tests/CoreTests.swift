@@ -508,6 +508,69 @@ final class MockClaudeURLProtocol: URLProtocol {
             _ = try cancelledClaude.run(transcript: validSource, resources: resources, apiKey: "test-key")
             fatalError("Claude pre-start cancellation was ignored")
         } catch is CancellationError { checks += 1 }
+        // OpenAI: the Responses API with strict Structured Outputs and store off (spike 5).
+        MockClaudeURLProtocol.responseProvider = nil
+        func openAIReply(_ text: String?, status: String = "completed", refusal: Bool = false) -> Data {
+            var content: [[String: Any]] = []
+            if let text { content.append(["type": "output_text", "text": text]) }
+            if refusal { content.append(["type": "refusal", "refusal": "No."]) }
+            return try! JSONSerialization.data(withJSONObject: ["id": "resp_1", "status": status, "incomplete_details": ["reason": "max_output_tokens"],
+                "output": [["type": "reasoning"], ["type": "message", "content": content]], "usage": ["input_tokens": 1541, "output_tokens": 1578]])
+        }
+        func openAIError(_ status: Int, _ body: String) -> String {
+            MockClaudeURLProtocol.status = status; MockClaudeURLProtocol.payload = Data(body.utf8)
+            do { _ = try OpenAIRunner(session: claudeSession, timeout: 2).run(transcript: validSource, resources: resources, apiKey: "sk-test-key"); return "" }
+            catch { return error.localizedDescription }
+        }
+        MockClaudeURLProtocol.status = 200; MockClaudeURLProtocol.payload = openAIReply(fixtureText)
+        var openAIUsage: TokenUsage?
+        let openAISummary = try OpenAIRunner(session: claudeSession, timeout: 2).run(transcript: validSource, context: "Priya leads.", resources: resources, apiKey: "sk-test-key", onUsage: { openAIUsage = $0 })
+        let openAIRequest = MockClaudeURLProtocol.observedRequest!
+        let openAIBody = try JSONSerialization.jsonObject(with: MockClaudeURLProtocol.observedBody) as! [String: Any]
+        let openAIFormat = (openAIBody["text"] as? [String: Any])?["format"] as? [String: Any]
+        check(openAISummary.title == note.title && openAIUsage?.input == 1541 && openAIUsage?.output == 1578, "OpenAI's summary or usage wasn't read")
+        check(openAIRequest.url?.absoluteString == "https://api.openai.com/v1/responses" && openAIRequest.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test-key",
+              "OpenAI request went to the wrong place or without the key")
+        check(openAIBody["store"] as? Bool == false && openAIBody["model"] as? String == OpenAIRunner.modelID
+              && openAIFormat?["type"] as? String == "json_schema" && openAIFormat?["strict"] as? Bool == true
+              && (openAIFormat?["schema"] as? [String: Any])?["additionalProperties"] as? Bool == false
+              && (openAIBody["input"] as? String)?.contains("Sam: I will send the proposal on Friday.") == true && (openAIBody["instructions"] as? String)?.isEmpty == false,
+              "OpenAI request isn't strict, stored-off Structured Outputs with the source")
+        MockClaudeURLProtocol.payload = openAIReply(nil, refusal: true)
+        rejects({ _ = try OpenAIRunner(session: claudeSession, timeout: 2).run(transcript: validSource, resources: resources, apiKey: "sk-test-key") }, "OpenAI accepted a refusal")
+        MockClaudeURLProtocol.payload = openAIReply(fixtureText, status: "incomplete")
+        rejects({ _ = try OpenAIRunner(session: claudeSession, timeout: 2).run(transcript: validSource, resources: resources, apiKey: "sk-test-key") }, "OpenAI accepted an incomplete reply")
+        // A source too big for the account's tokens-per-minute limit says so, and isn't "try again".
+        let tooLong = openAIError(429, #"{"error":{"message":"Request too large for gpt-6-luna in organization org-x on tokens per min (TPM): Limit 30000, Requested 512000. The input or output tokens must be reduced in order to run successfully.","type":"tokens","param":null,"code":"rate_limit_exceeded"}}"#)
+        check(tooLong.contains("too long for your OpenAI account’s current limits") && tooLong.contains("512,000") && tooLong.contains("30,000") && tooLong.contains("Trying again won’t help"),
+              "A source over the account's limits wasn't explained: \(tooLong)")
+        check(!OpenAIFailure.tooLongForLimits(requested: 1, limit: 0).isTemporary && OpenAIFailure.rateLimited.isTemporary, "Too long for limits looked temporary")
+        let busy = openAIError(429, #"{"error":{"message":"Rate limit reached for gpt-6-luna on tokens per min (TPM): Limit 30000, Used 29000, Requested 2000. Please try again in 2s.","type":"tokens","code":"rate_limit_exceeded"}}"#)
+        check(busy.contains("rate limiting") && !busy.contains("too long"), "An ordinary rate limit was called too long: \(busy)")
+        check(openAIError(429, #"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#).contains("out of quota"), "OpenAI quota wasn't named")
+        check(openAIError(429, #"{"error":{"type":"insufficient_quota","code":"credit_balance_exhausted"}}"#).contains("no prepaid credits"), "Exhausted credits weren't named")
+        check(openAIError(401, #"{"error":{"code":"invalid_api_key"}}"#).contains("didn’t accept the saved API key"), "A bad OpenAI key wasn't named")
+        check(openAIError(400, #"{"error":{"code":"context_length_exceeded","message":"This model's maximum context length is 400000 tokens."}}"#).contains("too long for \(OpenAIRunner.modelID)"),
+              "A context overflow wasn't named")
+        check(openAIError(404, #"{"error":{"code":"model_not_found"}}"#).contains("can’t use \(OpenAIRunner.modelID)"), "A missing model wasn't named")
+        check(openAIError(403, #"{"error":{"message":"You have insufficient permissions for this operation. Missing scopes: api.responses.write."}}"#).contains("api.responses.write"), "A missing scope wasn't named")
+        let runningOpenAI = OpenAIRunner(session: claudeSession, timeout: 2)
+        MockClaudeURLProtocol.status = -1
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { runningOpenAI.cancel() }
+        do { _ = try runningOpenAI.run(transcript: validSource, resources: resources, apiKey: "sk-test-key"); fatalError("OpenAI cancellation was ignored") }
+        catch is CancellationError { checks += 1 }
+        // Project keys are longer than the 128 characters the `security` tool keeps.
+        let projectKey = "sk-proj-" + String(repeating: "aB3_x-", count: 26)
+        check(try ProviderSettings.validatedOpenAIAPIKey(" \(projectKey)\n") == projectKey && projectKey.count > 160, "A long OpenAI project key was rejected or cut")
+        rejects({ _ = try ProviderSettings.validatedOpenAIAPIKey("sk-ant-api03-example_key_123456") }, "A Claude key was accepted as an OpenAI key")
+        rejects({ _ = try ProviderSettings.validatedOpenAIAPIKey("sk-proj-key with a space") }, "An OpenAI key with a space was accepted")
+        if ProcessInfo.processInfo.environment["NF_TEST_SKIP_KEYCHAIN"] != "1" {
+            let keyStore = ProviderSettings(defaults: UserDefaults(suiteName: "me.nieder.note-ferry.openai-test")!, bundleIdentifier: "me.nieder.note-ferry.openai-test")
+            try keyStore.saveOpenAIAPIKey(projectKey)
+            check(try keyStore.hasOpenAIAPIKey() && keyStore.loadOpenAIAPIKey() == projectKey, "The OpenAI key didn't round-trip through Keychain whole")
+            try keyStore.deleteOpenAIAPIKey()
+            check(try !keyStore.hasOpenAIAPIKey(), "The OpenAI key wasn't removed")
+        }
         check(board.string(forType: .string) == validSource, "Claude failure touched clipboard")
         unsetenv("NF_TEST_MODE")
         print("Passed \(checks) checks: RTF/native lists, spacing, Unicode, clipboard race/restore, validation, failures, timeout, cancellation.")

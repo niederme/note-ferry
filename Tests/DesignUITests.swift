@@ -8,6 +8,13 @@ final class DesignTestCredentials: ClaudeCredentialStore {
     func saveClaudeAPIKey(_ key: String, workspaceID: String) throws { saveCount += 1; value = key }
     func deleteClaudeAPIKey() throws { value = nil }
 }
+final class DesignOpenAICredentials: OpenAICredentialStore {
+    var value: String?
+    func hasOpenAIAPIKey() throws -> Bool { value != nil }
+    func loadOpenAIAPIKey() throws -> String? { value }
+    func saveOpenAIAPIKey(_ key: String) throws { value = try ProviderSettings.validatedOpenAIAPIKey(key) }
+    func deleteOpenAIAPIKey() throws { value = nil }
+}
 final class DesignVerificationProtocol: URLProtocol {
     static var statusCode = 503
     static var requests = 0
@@ -113,8 +120,10 @@ let verificationConfig = URLSessionConfiguration.ephemeral
 verificationConfig.protocolClasses = [DesignVerificationProtocol.self]
 let verificationSession = URLSession(configuration: verificationConfig)
 defer { verificationSession.invalidateAndCancel() }
+let openAICredentials = DesignOpenAICredentials()
 let settingsController = ProviderSettingsWindow(settings: settings, credentials: testCredentials,
-    keyVerifier: ClaudeKeyVerifier(session: verificationSession))
+    keyVerifier: ClaudeKeyVerifier(session: verificationSession),
+    openAICredentials: openAICredentials, openAIVerifier: OpenAIKeyVerifier(session: verificationSession))
 settingsController.show(onboarding: true)
 let setup = NSApp.windows.first { $0.title == "Set Up Note Ferry" }!
 try capture(setup, "setup-welcome")
@@ -160,5 +169,23 @@ button("Retry connection", in: setup).performClick(nil)
 waitForDesignState { button("Get Started", in: setup).isEnabled }
 verify(DesignVerificationProtocol.requests == 2 && testCredentials.loadCount == 2, "Retry did not recheck the saved key")
 verify(testCredentials.saveCount == 0, "Retry unexpectedly replaced the saved credential")
+// OpenAI shares the key controls, with its own key, wording and no workspace.
+provider.selectItem(withTitle: "OpenAI")
+NSApp.sendAction(provider.action!, to: provider.target, from: provider)
+let labels = descendants(setup.contentView!).compactMap { $0 as? NSTextField }.filter(visible).map(\.stringValue)
+verify(labels.contains("Connect OpenAI") && labels.contains { $0.contains("checks your key with OpenAI") }, "OpenAI's connection controls don't name OpenAI")
+verify(secure.placeholderString == "OpenAI API key" && !descendants(setup.contentView!).contains { ($0 as? NSTextField)?.placeholderString == "wrkspc_…" && visible($0) },
+       "OpenAI's key field is labelled for Claude or shows a workspace")
+verify(!button("Get Started", in: setup).isEnabled, "Setup completes without an OpenAI connection")
+try capture(setup, "setup-openai")
+let longKey = "sk-proj-" + String(repeating: "aB3_x-", count: 26)
+DesignVerificationProtocol.requests = 0
+secure.stringValue = longKey
+button("Connect", in: setup).performClick(nil)
+waitForDesignState { button("Get Started", in: setup).isEnabled }
+verify(openAICredentials.value == longKey && secure.stringValue.isEmpty, "The OpenAI key wasn't saved whole, or stayed in the field")
+verify(DesignVerificationProtocol.requests == 2 && testCredentials.value == "synthetic-test-key", "Connecting OpenAI didn't check models and the model, or touched the Claude key")
+button("Remove key", in: setup).performClick(nil)
+verify(openAICredentials.value == nil && testCredentials.value == "synthetic-test-key", "Removing the OpenAI key removed the wrong key")
 setup.orderOut(nil)
 print("Passed \(designChecks) design UI checks. No network, Keychain writes, model requests, or general clipboard writes.")

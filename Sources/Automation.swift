@@ -70,6 +70,7 @@ enum AutomationCapability: String, Codable, CaseIterable {
         case .apple: nil
         case .codex: .summarizeCodex
         case .claude: .summarizeClaude
+        case .openAI: .summarizeOpenAI
         }
     }
 }

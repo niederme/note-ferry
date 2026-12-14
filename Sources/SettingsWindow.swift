@@ -13,6 +13,15 @@ protocol ClaudeCredentialStore {
 
 extension ProviderSettings: ClaudeCredentialStore {}
 
+protocol OpenAICredentialStore {
+    func hasOpenAIAPIKey() throws -> Bool
+    func loadOpenAIAPIKey() throws -> String?
+    func saveOpenAIAPIKey(_ key: String) throws
+    func deleteOpenAIAPIKey() throws
+}
+
+extension ProviderSettings: OpenAICredentialStore {}
+
 final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
     var onChange: (() -> Void)?
     /// Setup finished (Get Started or Use Format Only), so the history step can follow.
@@ -26,13 +35,21 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
     private let settings: ProviderSettings
     private let credentials: ClaudeCredentialStore
     private let keyVerifier: ClaudeKeyVerifier
+    private let openAICredentials: OpenAICredentialStore
+    private let openAIVerifier: OpenAIKeyVerifier
     init(settings: ProviderSettings = .shared, credentials: ClaudeCredentialStore? = nil,
-         keyVerifier: ClaudeKeyVerifier = ClaudeKeyVerifier()) {
+         keyVerifier: ClaudeKeyVerifier = ClaudeKeyVerifier(),
+         openAICredentials: OpenAICredentialStore? = nil, openAIVerifier: OpenAIKeyVerifier = OpenAIKeyVerifier()) {
         self.settings = settings
         self.credentials = credentials ?? settings
         self.keyVerifier = keyVerifier
+        self.openAICredentials = openAICredentials ?? settings
+        self.openAIVerifier = openAIVerifier
         super.init()
     }
+    /// The Claude and OpenAI API key controls are shared; this says which provider they're for.
+    private var chosenProvider: SummaryProvider { SummaryProvider.allCases[max(0, picker.indexOfSelectedItem)] }
+    private let keyFootnote = NSTextField(wrappingLabelWithString: "")
     private var window: NSWindow?
     private var onboarding = false
     private var choosingProvider = false
@@ -236,7 +253,9 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         pasteKeyButton.target = self; pasteKeyButton.action = #selector(pasteKey)
         saveKeyButton.target = self; saveKeyButton.action = #selector(saveKey)
         pasteKeyButton.bezelStyle = .rounded; saveKeyButton.bezelStyle = .rounded
-        label("Stored in Mac Keychain. Connecting checks your key with Anthropic; no notes are sent.", in: claudeSection, secondary: true)
+        keyFootnote.font = .systemFont(ofSize: 13); keyFootnote.textColor = .secondaryLabelColor
+        claudeSection.addArrangedSubview(keyFootnote)
+        keyFootnote.widthAnchor.constraint(equalTo: claudeSection.widthAnchor).isActive = true
         let separator = NSBox(); separator.boxType = .separator
         settingsBody.addArrangedSubview(separator)
         separator.widthAnchor.constraint(equalTo: settingsBody.widthAnchor).isActive = true
@@ -293,6 +312,8 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
             providerDetail.stringValue = "Text, context, and answers are sent to OpenAI using your Codex account."
         case .claude:
             providerDetail.stringValue = "Text, context, and answers are sent to Anthropic. API use is billed separately."
+        case .openAI:
+            providerDetail.stringValue = "Text, context, and answers are sent to OpenAI with your API key, which asks OpenAI not to store them. API use is billed separately."
         }
         connectionDetail.isHidden = true
         if chosen == .codex {
@@ -305,7 +326,20 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         advancedButton.isHidden = chosen != .codex
         advancedButton.title = advancedExpanded ? "Hide model options" : "Model options"
         codexSection.isHidden = chosen != .codex || !advancedExpanded
-        claudeSection.isHidden = chosen != .claude
+        claudeSection.isHidden = chosen != .claude && chosen != .openAI
+        let keyName = chosen == .openAI ? "OpenAI API key" : "Claude API key"
+        for field in [secureKeyField, visibleKeyField] { field.placeholderString = keyName; field.setAccessibilityLabel(keyName) }
+        keyFootnote.stringValue = "Stored in Mac Keychain. Connecting checks your key with \(chosen == .openAI ? "OpenAI" : "Anthropic"); no notes are sent."
+        if chosen == .openAI {
+            let hasKey = (try? openAICredentials.hasOpenAIAPIKey()) ?? false
+            keyStatus.stringValue = hasKey ? "Key saved" : "Connect OpenAI"
+            keyInstructions.isHidden = true
+            keyFields.isHidden = false; pasteKeyButton.isHidden = false
+            saveKeyButton.title = hasKey ? (connectionFailed ? "Retry connection" : "Update connection") : "Connect"
+            removeKeyButton.isHidden = !hasKey; getKeyButton.isHidden = hasKey
+            for control in [workspaceLabel, workspaceField, workspaceHelpButton, changeWorkspaceButton] as [NSView] { control.isHidden = true }
+            if onboarding && !welcome { doneButton.isEnabled = hasKey && !checkingKey && !connectionFailed }
+        }
         if chosen == .claude {
             let hasKey = (try? credentials.hasClaudeAPIKey()) ?? false
             keyStatus.stringValue = hasKey ? "Key saved" : "Connect Claude"
@@ -406,6 +440,8 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         let index = picker.indexOfSelectedItem
         guard SummaryProvider.allCases.indices.contains(index) else { return }
         settings.defaultProvider = SummaryProvider.allCases[index]
+        // A key check under way was for the provider just left.
+        keyCheckGeneration += 1; checkingKey = false; connectionFailed = false; clearKeyFields()
         showFeedback("")
         refresh()
         onChange?()
@@ -430,6 +466,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
     }
 
     @objc private func saveKey() {
+        if chosenProvider == .openAI { saveOpenAIKey(); return }
         do {
             if workspaceRequired && workspaceField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -526,7 +563,49 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         } catch { showFeedback(error.localizedDescription, isError: true) }
     }
 
+    private func saveOpenAIKey() {
+        do {
+            let entered = keyField.stringValue
+            let key: String
+            if entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let saved = try openAICredentials.loadOpenAIAPIKey() else { throw AppError.message("Paste an OpenAI API key to continue.") }
+                key = saved
+            } else {
+                key = try ProviderSettings.validatedOpenAIAPIKey(entered)
+                try openAICredentials.saveOpenAIAPIKey(key)
+            }
+            keyCheckGeneration += 1
+            let generation = keyCheckGeneration
+            clearKeyFields()
+            checkingKey = true; connectionFailed = false
+            refresh()
+            onChange?()
+            showFeedback((entered.isEmpty ? "" : "Saved in Keychain. ") + "Checking with OpenAI…")
+            openAIVerifier.verify(key) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self, self.keyCheckGeneration == generation else { return }
+                    self.checkingKey = false
+                    switch result {
+                    case .success: self.refresh(); self.showFeedback("Connected.")
+                    case .failure(let error): self.connectionFailed = true; self.refresh(); self.showFeedback(error.localizedDescription, isError: true)
+                    }
+                }
+            }
+        } catch { showFeedback(error.localizedDescription, isError: true) }
+    }
+
     @objc private func removeKey() {
+        if chosenProvider == .openAI {
+            do {
+                try openAICredentials.deleteOpenAIAPIKey()
+                keyCheckGeneration += 1
+                clearKeyFields(); connectionFailed = false
+                showFeedback("OpenAI API key removed from Keychain.")
+                refresh()
+                onChange?()
+            } catch { showFeedback(error.localizedDescription, isError: true) }
+            return
+        }
         do {
             try credentials.deleteClaudeAPIKey()
             keyCheckGeneration += 1
@@ -541,7 +620,8 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
     }
 
     @objc private func openClaudeConsole() {
-        guard let url = URL(string: "https://platform.claude.com/settings/keys") else { return }
+        let address = chosenProvider == .openAI ? "https://platform.openai.com/api-keys" : "https://platform.claude.com/settings/keys"
+        guard let url = URL(string: address) else { return }
         NSWorkspace.shared.open(url)
     }
 

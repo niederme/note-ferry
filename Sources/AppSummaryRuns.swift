@@ -45,7 +45,7 @@ struct FailedRun {
 }
 
 extension AppDelegate {
-    var isRunningSummary: Bool { runner != nil || claudeRunner != nil || localTask != nil }
+    var isRunningSummary: Bool { runner != nil || apiRunner != nil || localTask != nil }
 
     // MARK: Showing the run
 

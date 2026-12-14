@@ -48,6 +48,7 @@ Interviews are on by default; disable **Ask clarifying questions before summariz
 | **Apple Intelligence** | A compatible Mac with macOS 26+ and Apple Intelligence enabled | Stays on your Mac |
 | **Codex** | The Codex CLI, a signed-in account, and internet access | OpenAI, using your Codex account |
 | **Claude** | Your Anthropic API key and internet access; API billing is separate from a Claude subscription | Anthropic |
+| **OpenAI** | Your OpenAI API key and internet access; API billing is separate from a ChatGPT subscription | OpenAI, asked not to store requests |
 
 Choose a default in Settings or switch providers in the bottom action bar. [Setup instructions](docs/USER_GUIDE.md#choose-a-summarizer).
 

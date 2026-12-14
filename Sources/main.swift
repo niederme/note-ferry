@@ -65,7 +65,7 @@ final class TranscriptTextView: NSTextView {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSMenuItemValidation {
     enum Mode { case input, processing, result }
-    enum Operation { case format, local, codex, claude }
+    enum Operation { case format, local, codex, claude, openAI }
     var operation: Operation = .format
     var resultName: String { operation == .format ? "formatted text" : "summary" }
     var mode: Mode = .input
@@ -124,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     let restoreButton = NSButton(title: "Restore previous clipboard", target: nil, action: nil)
     let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
     var runner: CodexRunner?
-    var claudeRunner: ClaudeRunner?
+    var apiRunner: SummaryAPIRunner?
     var localTask: Task<Void, Never>?
     var completedChunks = 0
     var totalChunks = 0
@@ -738,6 +738,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             providerExplanation = "Codex sends text and any context to OpenAI using your Codex account. Formatting happens on your Mac."
         case .claude:
             providerExplanation = "Claude sends text and any context to Anthropic using your API key. API use is billed separately."
+        case .openAI:
+            providerExplanation = "OpenAI sends text and any context to OpenAI using your API key. API use is billed separately."
         }
         preview.placeholder = "Paste your text here (⌘V)."
         let hasText = !preview.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -891,23 +893,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         case .apple: processInput(.local)
         case .codex: processInput(.codex)
         case .claude: processInput(.claude)
+        case .openAI: processInput(.openAI)
         }
     }
-    private func confirmClaudeTransfer() -> Bool {
-        if UserDefaults.standard.bool(forKey: "approvedClaudeAPITransfer") { return true }
+    private func confirmTransfer(_ action: Operation) -> Bool {
+        let openAI = action == .openAI
+        let approval = openAI ? "approvedOpenAIAPITransfer" : "approvedClaudeAPITransfer"
+        if UserDefaults.standard.bool(forKey: approval) { return true }
         let alert = NSAlert()
-        alert.messageText = "Send this text to Anthropic?"
-        alert.informativeText = "Note Ferry will send the text and any context in this window and your saved API key directly to Anthropic’s Messages API when you choose Send & summarize. API usage is billed separately from a Claude subscription. Future requests only run when you choose Summarize & format with Claude selected."
+        alert.messageText = openAI ? "Send this text to OpenAI?" : "Send this text to Anthropic?"
+        alert.informativeText = openAI
+            ? "Note Ferry will send the text and any context in this window and your saved API key directly to OpenAI’s Responses API when you choose Send & summarize. OpenAI is asked not to store the request. API usage is billed separately from a ChatGPT subscription. Future requests only run when you choose Summarize & format with OpenAI selected."
+            : "Note Ferry will send the text and any context in this window and your saved API key directly to Anthropic’s Messages API when you choose Send & summarize. API usage is billed separately from a Claude subscription. Future requests only run when you choose Summarize & format with Claude selected."
         alert.addButton(withTitle: "Send & summarize")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
-        UserDefaults.standard.set(true, forKey: "approvedClaudeAPITransfer")
+        UserDefaults.standard.set(true, forKey: approval)
         return true
     }
     func processInput(_ action: Operation) {
         let choice = resumeChoice
         resumeChoice = nil
-        guard !showingQuestions, runner == nil, claudeRunner == nil, localTask == nil, interview == nil, mode == .input, !viewingDeletedNote else { return }
+        guard !showingQuestions, runner == nil, apiRunner == nil, localTask == nil, interview == nil, mode == .input, !viewingDeletedNote else { return }
         operation = action
         let text = preview.string
         if action == .format {
@@ -929,7 +936,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             try SummaryContext.validate(context)
         } catch { showError(error); return }
         if action == .local, let message = LocalModelAvailability.message { showError(AppError.message(message)); return }
-        var claudeKey: String?
+        var apiKey: String?
         var claudeWorkspaceID: String?
         if action == .claude {
             if ProviderSettings.shared.claudeNeedsWorkspaceID && ProviderSettings.shared.claudeWorkspaceID == nil {
@@ -938,15 +945,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 return
             }
             do {
-                claudeKey = try ProviderSettings.shared.loadClaudeAPIKey()
+                apiKey = try ProviderSettings.shared.loadClaudeAPIKey()
                 claudeWorkspaceID = ProviderSettings.shared.claudeWorkspaceID
             } catch { showError(error); return }
-            guard claudeKey != nil else {
+            guard apiKey != nil else {
                 showError(AppError.message("Add your Claude API key in Settings before summarizing. Nothing was sent or copied."))
                 openSettings()
                 return
             }
-            guard confirmClaudeTransfer() else { return }
+            guard confirmTransfer(action) else { return }
+        }
+        if action == .openAI {
+            do { apiKey = try ProviderSettings.shared.loadOpenAIAPIKey() } catch { showError(error); return }
+            guard apiKey != nil else {
+                showError(AppError.message("Add your OpenAI API key in Settings before summarizing. Nothing was sent or copied."))
+                openSettings()
+                return
+            }
+            guard confirmTransfer(action) else { return }
         }
         let initialClipboard = ClipboardSnapshot(.general)
         let model = ProviderSettings.shared.codexModel
@@ -965,7 +981,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 }
             }
             if useSaved {
-                beginSummary(action, text: text, context: context, clarifications: saved.history, interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+                beginSummary(action, text: text, context: context, clarifications: saved.history, interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, apiKey: apiKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
                 return
             }
         }
@@ -975,20 +991,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             guard let start = prepareInterview() else { return }
             if start.resuming != nil {
                 let answers = finishSavedInterview(skipping: choice == .skip, sourceRevisionID: start.sourceRevisionID)
-                beginSummary(action, text: text, context: context, clarifications: answers, interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+                beginSummary(action, text: text, context: context, clarifications: answers, interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, apiKey: apiKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
                 return
             }
             prepared = start
         }
         if choice == nil, let retry = clarificationRetry, retry.source == text, retry.context == context, retry.provider == selectedProvider {
-            beginSummary(action, text: text, context: context, clarifications: retry.answers, interviewUsage: retry.usage, initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+            beginSummary(action, text: text, context: context, clarifications: retry.answers, interviewUsage: retry.usage, initialClipboard: initialClipboard, apiKey: apiKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
             return
         }
         if ProviderSettings.shared.clarificationInterviewEnabled || choice != nil {
             let provider = selectedProvider
             // With history on, the interview is saved on the note as it goes, and an unfinished one picks up where it stopped (S14).
             guard let saved = prepared ?? prepareInterview() else { return }
-            let sheet = InterviewWindow(source: text, context: context, provider: provider, model: model, apiKey: claudeKey, workspaceID: claudeWorkspaceID, resources: Bundle.main.resourceURL!,
+            let sheet = InterviewWindow(source: text, context: context, provider: provider, model: model, apiKey: apiKey, workspaceID: claudeWorkspaceID, resources: Bundle.main.resourceURL!,
                                         resuming: saved.resuming, sourceRevisionID: saved.sourceRevisionID)
             interview = sheet
             mode = .processing; preview.isEditable = false; preview.allowsTranscriptPaste = false
@@ -1009,7 +1025,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 self.skipInterviewButton.title = "Continue without questions"
                 self.skipInterviewButton.isHidden = false
                 self.continueWithoutQuestions = { [weak self] in
-                    self?.beginSummary(action, text: text, context: context, clarifications: [], interviewUsage: failedInterviewUsage, initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+                    self?.beginSummary(action, text: text, context: context, clarifications: [], interviewUsage: failedInterviewUsage, initialClipboard: initialClipboard, apiKey: apiKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
                 }
             }
             sheet.onFinish = { [weak self, weak sheet] answers, usage in
@@ -1018,7 +1034,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 self.endInterview(saved, progress: sheet?.progress)
                 self.stopInterviewProgress()
                 self.clarificationRetry = (text, context, provider, answers, usage)
-                self.beginSummary(action, text: text, context: context, clarifications: answers, interviewUsage: usage, initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+                self.beginSummary(action, text: text, context: context, clarifications: answers, interviewUsage: usage, initialClipboard: initialClipboard, apiKey: apiKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
             }
             sheet.onCancel = { [weak self, weak sheet] in
                 guard let self else { return }
@@ -1034,7 +1050,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             sheet.start(on: window)
             return
         }
-        beginSummary(action, text: text, context: context, clarifications: [], interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, claudeKey: claudeKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
+        beginSummary(action, text: text, context: context, clarifications: [], interviewUsage: InterviewUsage(), initialClipboard: initialClipboard, apiKey: apiKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
     }
 
     func stopInterviewProgress() {
@@ -1058,6 +1074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         case .local: detail.stringValue = "Summarizing on this Mac. Your clipboard will update when it’s ready."
         case .codex: detail.stringValue = "Summarizing with Codex. Your clipboard will update when it’s ready."
         case .claude: detail.stringValue = "Summarizing with Claude. Your clipboard will update when it’s ready."
+        case .openAI: detail.stringValue = "Summarizing with OpenAI. Your clipboard will update when it’s ready."
         }
         if library != nil && action != .format {
             detail.stringValue = detail.stringValue.replacingOccurrences(of: "Your clipboard will update when it’s ready.",
@@ -1080,7 +1097,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         }
     }
 
-    func beginSummary(_ action: Operation, text: String, context: String, clarifications: [Clarification], interviewUsage: InterviewUsage, initialClipboard: ClipboardSnapshot, claudeKey: String?, claudeWorkspaceID: String?, codexModel: String?) {
+    func beginSummary(_ action: Operation, text: String, context: String, clarifications: [Clarification], interviewUsage: InterviewUsage, initialClipboard: ClipboardSnapshot, apiKey: String?, claudeWorkspaceID: String?, codexModel: String?) {
         if let summaryStarter { summaryStarter(text, context, clarifications); return }
         self.interviewUsage = interviewUsage
         snapshot = initialClipboard
@@ -1122,8 +1139,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
                 let reportedUsage = usage
                 DispatchQueue.main.async { self?.finish(token, result: result, usage: reportedUsage) }
             }
-        } else if let key = claudeKey {
-            let worker = ClaudeRunner(); claudeRunner = worker
+        } else if action == .openAI, let key = apiKey {
+            let worker = OpenAIRunner(); apiRunner = worker
+            let resources = Bundle.main.resourceURL!
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var usage: TokenUsage?
+                let result = Result { try worker.run(transcript: text, context: context, clarifications: clarifications, resources: resources, apiKey: key, onUsage: { usage = $0 }) }
+                let reportedUsage = usage
+                DispatchQueue.main.async { self?.finish(token, result: result, usage: reportedUsage) }
+            }
+        } else if let key = apiKey {
+            let worker = ClaudeRunner(); apiRunner = worker
             let resources = Bundle.main.resourceURL!
             let workspaceID = claudeWorkspaceID
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1136,7 +1162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
     func finish(_ token: UUID, result: Result<Summary, Error>, usage: TokenUsage? = nil) {
         guard jobID == token else { return }
-        timer?.invalidate(); timer = nil; runner = nil; claudeRunner = nil; localTask = nil; jobID = nil
+        timer?.invalidate(); timer = nil; runner = nil; apiRunner = nil; localTask = nil; jobID = nil
         completedChunks = 0; totalChunks = 0
         let finishedRun = run
         run = nil
@@ -1217,6 +1243,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         case .claude:
             privacy.stringValue = "Summarized with Claude"
             providerExplanation = "Summarized with your API key through Anthropic. Formatting happened on your Mac."
+        case .openAI:
+            privacy.stringValue = "Summarized with OpenAI"
+            providerExplanation = "Summarized with your API key through OpenAI. Formatting happened on your Mac."
         }
         copyButton.title = operation == .format ? "Copy formatted text" : "Copy summary"
         sourceLabel.stringValue = operation == .format ? "Formatted text" : "Summary"
@@ -1287,7 +1316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
     @objc func cancel() {
         if let interview { interview.cancel(); return }
-        runner?.cancel(); claudeRunner?.cancel(); localTask?.cancel()
+        runner?.cancel(); apiRunner?.cancel(); localTask?.cancel()
         cancelButton.isEnabled = false; detail.stringValue = "Cancelling…"
     }
     @objc func copyMarkdown() {
@@ -1386,7 +1415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     }
     func applicationWillTerminate(_ notification: Notification) {
         automationServer?.stop()
-        interview?.stop(); runner?.cancel(); claudeRunner?.cancel(); localTask?.cancel()
+        interview?.stop(); runner?.cancel(); apiRunner?.cancel(); localTask?.cancel()
         try? sourceAutosaver?.flush()
         try? bodyAutosaver?.flush()
         try? interviewAutosaver?.flush()
