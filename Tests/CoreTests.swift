@@ -160,6 +160,12 @@ final class MockClaudeURLProtocol: URLProtocol {
         let actionLine = (rendered.string as NSString).substring(with: (rendered.string as NSString).lineRange(for: action))
         let actionStyle = rendered.attribute(.paragraphStyle, at: action.location, effectiveRange: nil) as! NSParagraphStyle
         check(actionLine.hasPrefix("☐\t") && actionStyle.textLists.isEmpty, "Action items aren't a checklist")
+        // Generated action items are tasks in Notes' format: their ☐ becomes Notes' own box.
+        let notesProto = [UInt8](NotesRichText.protobuf(rendered)!)
+        var textLength = 0, shift = 0, cursor = 1
+        while true { let byte = Int(notesProto[cursor]); cursor += 1; textLength |= (byte & 0x7f) << shift; shift += 7; if byte < 0x80 { break } }
+        let notesText = String(decoding: notesProto[cursor..<cursor + textLength], as: UTF8.self)
+        check(notesProto[0] == 0x12 && notesText.contains("Maya") && !notesText.contains("☐"), "Generated action items aren't tasks in Notes' format")
         let actionMarkdown = SummaryMarkdown.markdown(note)
         check(actionMarkdown.contains("## Action items\n\n- [ ] ") && !actionMarkdown.contains("## Key takeaways\n\n- [ ]"), "Only action items should be Markdown tasks")
         let spacer = decoded.attribute(.paragraphStyle, at: heading.location - 1, effectiveRange: nil) as! NSParagraphStyle

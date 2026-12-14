@@ -589,6 +589,10 @@ extension CoreTests {
               "Nested checklist items lost their indent or checked state")
         let codeParagraphs = try notesParagraphs("`echo` is a command\n\nRun `ls` here\n\n```\nfenced line\n```")
         check(codeParagraphs?.filter { $0.style == 4 }.map(\.text) == ["fenced line"], "Inline code made a paragraph monospace, or a code block lost it")
+        // A literal ☐ or ☑ and a tab is text, not a task; a real task still is (PR 52 review 2).
+        let literals = try notesParagraphs("```\n☑\tROW\n```\n\n☐\tLiteral column one\n\n- [x] ROW")
+        check(literals?.map(\.text) == ["☑\tROW", "☐\tLiteral column one", "ROW"] && literals?.map(\.style) == [4, -1, 103] && literals?.last?.done == true,
+              "A literal checkbox and tab became a task in Notes' format")
         let quoted = try notesParagraphs("Body\n\n> quoted text")
         check(quoted?.map(\.quote) == [false, true], "A quote lost its block quote style")
         check(try notesParagraphs("> outer\n>\n> > inner") == nil, "Notes' format flattened a nested quote")

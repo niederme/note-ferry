@@ -203,6 +203,8 @@ enum NoteRenderer {
             paragraph.defaultTabInterval = 22
             if checklist { paragraph.tabStops = [NSTextTab(textAlignment: .left, location: 22)] }
             for (index, item) in items.enumerated() {
+                let start = result.length
+                defer { if checklist { result.addAttribute(NotesRichText.taskDepth, value: 0, range: NSRange(location: start, length: result.length - start)) } }
                 if checklist { append("☐\t", paragraph: paragraph) }
                 if !clean(item.label).isEmpty {
                     append(clean(item.label) + ": ", font: .boldSystemFont(ofSize: 14), paragraph: paragraph)
@@ -548,15 +550,17 @@ enum NotesRichText {
             }
             var paragraph = Message()
             var content = paragraphRange
-            // Checklists are rendered as ☐ or ☑ and a tab; Notes draws its own box.
+            // Checklists are rendered as ☐ or ☑ and a tab; Notes draws its own box. Only text marked
+            // as a task counts, so a literal ☐ and tab in a code block or sentence stays text.
             let line = source.substring(with: paragraphRange)
-            if line.hasPrefix("☐\t") || line.hasPrefix("☑\t") {
+            let task = rich.attribute(taskDepth, at: at, effectiveRange: nil) as? Int
+            if task != nil, line.hasPrefix("☐\t") || line.hasPrefix("☑\t") {
                 paragraph.varint(1, 103)
                 var checklist = Message()
                 checklist.bytes(1, uuid())
                 checklist.varint(2, line.hasPrefix("☑") ? 1 : 0)
                 paragraph.message(5, checklist)
-                if let depth = rich.attribute(taskDepth, at: at, effectiveRange: nil) as? Int, depth > 0 { paragraph.varint(4, UInt64(depth)) }
+                if let task, task > 0 { paragraph.varint(4, UInt64(task)) }
                 content = NSRange(location: paragraphRange.location + 2, length: paragraphRange.length - 2)
             } else if let level = style?.headerLevel, level > 0 {
                 paragraph.varint(1, UInt64(min(level, 3) - 1))  // Title, Heading, Subheading
