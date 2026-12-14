@@ -562,6 +562,36 @@ extension CoreTests {
         check(styleOf["Title"] == 0 && styleOf["Heading"] == 1 && styleOf["Sub"] == 2 && styleOf["Body"] == -1, "Notes' format lost the title or heading styles")
         check(styleOf["dot"] == 100 && styleOf["num"] == 102 && styleOf["done"] == 103 && checked && boldBody, "Notes' format lost lists, a checked box or bold")
         check(NotesRichText.data(try NoteCopy.rich("| A | B |\n| --- | --- |\n| 1 | 2 |")) == nil, "Notes' format was written for a table it can't hold")
+        // Each paragraph as Notes would read it: style, indent, quote and checked state (PR 52 review).
+        func notesParagraphs(_ markdown: String) throws -> [(text: String, style: Int, indent: Int, quote: Bool, done: Bool)]? {
+            guard let proto = NotesRichText.protobuf(try NoteCopy.rich(markdown)) else { return nil }
+            let parts = fields(proto)
+            let whole = String(decoding: parts.first { $0.0 == 2 }!.2, as: UTF8.self) as NSString
+            var out: [(text: String, style: Int, indent: Int, quote: Bool, done: Bool)] = [], position = 0
+            for run in parts where run.0 == 5 {
+                let pieces = fields(run.2)
+                let length = Int(pieces.first { $0.0 == 1 }!.1)
+                let piece = whole.substring(with: NSRange(location: position, length: length)).trimmingCharacters(in: .whitespacesAndNewlines)
+                position += length
+                guard !piece.isEmpty else { continue }
+                let p = fields(pieces.first { $0.0 == 2 }!.2)
+                let value = { (field: Int) in p.first { $0.0 == field }.map { Int($0.1) } }
+                let done = p.first { $0.0 == 5 }.map { fields($0.2).contains { $0.0 == 2 && $0.1 == 1 } } ?? false
+                out.append((piece, value(1) ?? -1, value(4) ?? 0, value(8) == 1, done))
+            }
+            return out
+        }
+        check(try notesParagraphs("4. alpha\n5. bravo") == nil && NotesRichText.data(try selected("4. alpha\n5. bravo", "5. bravo")!) == nil,
+              "Notes' format was written for a list Notes would renumber from 1")
+        check(try notesParagraphs("1. alpha\n2. bravo")?.map(\.style) == [102, 102], "A list starting at 1 lost Notes' format")
+        let nestedTasks = try notesParagraphs("- [ ] parent\n  - [x] child\n    - [ ] grandchild")
+        check(nestedTasks?.map(\.indent) == [0, 1, 2] && nestedTasks?.map(\.done) == [false, true, false] && nestedTasks?.allSatisfy { $0.style == 103 } == true,
+              "Nested checklist items lost their indent or checked state")
+        let codeParagraphs = try notesParagraphs("`echo` is a command\n\nRun `ls` here\n\n```\nfenced line\n```")
+        check(codeParagraphs?.filter { $0.style == 4 }.map(\.text) == ["fenced line"], "Inline code made a paragraph monospace, or a code block lost it")
+        let quoted = try notesParagraphs("Body\n\n> quoted text")
+        check(quoted?.map(\.quote) == [false, true], "A quote lost its block quote style")
+        check(try notesParagraphs("> outer\n>\n> > inner") == nil, "Notes' format flattened a nested quote")
         // Numbered lists keep their starting number in the HTML, as in RTF.
         check(try NoteCopy.copy("# Header\n\n4. alpha\n5. bravo", to: board) && String(decoding: board.data(forType: .html) ?? Data(), as: UTF8.self).contains("<ol start=\"4\""), "Copy's HTML renumbered a list that starts at 4")
         check(try NoteCopy.copy("Just a paragraph.\n\n- and a list", to: board) && board.data(forType: .html) == nil, "Copy wrote HTML for a note with no headings or tables")

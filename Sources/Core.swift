@@ -523,15 +523,29 @@ enum NotesRichText {
 
     // MARK: The protobuf
 
+    /// Set by MarkdownFormatter: a block's quote depth, a task's nesting depth, and a fenced code block.
+    static let quoteDepth = NSAttributedString.Key("me.nieder.note-ferry.quoteDepth")
+    static let taskDepth = NSAttributedString.Key("me.nieder.note-ferry.taskDepth")
+    static let codeBlock = NSAttributedString.Key("me.nieder.note-ferry.codeBlock")
+
+    /// nil when the note holds what Notes would paste wrongly: a table, a nested quote, or a
+    /// numbered list that doesn't start at 1 (Notes always numbers from 1).
     static func protobuf(_ rich: NSAttributedString) -> Data? {
         let source = rich.string as NSString
         var text = "", runs = Data()
         var location = 0
+        var seenLists = Set<ObjectIdentifier>()
         while location < source.length {
             let paragraphRange = source.paragraphRange(for: NSRange(location: location, length: 0))
             location = NSMaxRange(paragraphRange)
             let style = rich.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle
             if style?.textBlocks.contains(where: { $0 is NSTextTableBlock }) == true { return nil }
+            let at = paragraphRange.location
+            let quote = rich.attribute(quoteDepth, at: at, effectiveRange: nil) as? Int ?? 0
+            if quote > 1 { return nil }
+            for list in style?.textLists ?? [] where list.isOrdered && seenLists.insert(ObjectIdentifier(list)).inserted {
+                if list.startingItemNumber != 1 { return nil }
+            }
             var paragraph = Message()
             var content = paragraphRange
             // Checklists are rendered as ☐ or ☑ and a tab; Notes draws its own box.
@@ -542,17 +556,18 @@ enum NotesRichText {
                 checklist.bytes(1, uuid())
                 checklist.varint(2, line.hasPrefix("☑") ? 1 : 0)
                 paragraph.message(5, checklist)
+                if let depth = rich.attribute(taskDepth, at: at, effectiveRange: nil) as? Int, depth > 0 { paragraph.varint(4, UInt64(depth)) }
                 content = NSRange(location: paragraphRange.location + 2, length: paragraphRange.length - 2)
             } else if let level = style?.headerLevel, level > 0 {
                 paragraph.varint(1, UInt64(min(level, 3) - 1))  // Title, Heading, Subheading
             } else if let list = style?.textLists.last {
                 paragraph.varint(1, list.isOrdered ? 102 : 100)
                 if let count = style?.textLists.count, count > 1 { paragraph.varint(4, UInt64(count - 1)) }
-            } else if let font = rich.attribute(.font, at: paragraphRange.location, effectiveRange: nil) as? NSFont,
-                      font.isFixedPitch, paragraphRange.length > 1 {
-                paragraph.varint(1, 4)  // Monospaced
+            } else if rich.attribute(codeBlock, at: at, effectiveRange: nil) as? Bool == true {
+                paragraph.varint(1, 4)  // Monospaced, only for code blocks: inline code has no Notes style.
             }
             paragraph.varint(2, 0)
+            if quote > 0 { paragraph.varint(8, 1) }  // Block quote
             paragraph.bytes(9, uuid())
             // One run for each stretch with the same inline formatting.
             rich.enumerateAttributes(in: content, options: []) { attributes, range, _ in
