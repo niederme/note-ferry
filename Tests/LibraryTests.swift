@@ -593,6 +593,16 @@ extension CoreTests {
         let literals = try notesParagraphs("```\n☑\tROW\n```\n\n☐\tLiteral column one\n\n- [x] ROW")
         check(literals?.map(\.text) == ["☑\tROW", "☐\tLiteral column one", "ROW"] && literals?.map(\.style) == [4, -1, 103] && literals?.last?.done == true,
               "A literal checkbox and tab became a task in Notes' format")
+        // A literal box selected from inside a real task is text; the whole line is still the task (review 3).
+        let literalTask = "- [ ] Before ☑\tROW"
+        let inside = try selected(literalTask, "☑\tROW")
+        let insideNotes = fields(NotesRichText.protobuf(inside!)!)
+        check(String(decoding: insideNotes.first { $0.0 == 2 }!.2, as: UTF8.self) == "☑\tROW"
+              && !insideNotes.contains { $0.0 == 5 && fields(fields($0.2).first { $0.0 == 2 }!.2).contains { $0.0 == 1 && $0.1 == 103 } },
+              "A literal box selected from inside a task became a task")
+        let wholeTask = try notesParagraphs(literalTask)
+        check(wholeTask?.map(\.text) == ["Before ☑\tROW"] && wholeTask?.first?.style == 103 && wholeTask?.first?.done == false,
+              "A task containing a literal box lost its own unchecked box or its text")
         let quoted = try notesParagraphs("Body\n\n> quoted text")
         check(quoted?.map(\.quote) == [false, true], "A quote lost its block quote style")
         check(try notesParagraphs("> outer\n>\n> > inner") == nil, "Notes' format flattened a nested quote")

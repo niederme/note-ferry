@@ -205,7 +205,10 @@ enum NoteRenderer {
             for (index, item) in items.enumerated() {
                 let start = result.length
                 defer { if checklist { result.addAttribute(NotesRichText.taskDepth, value: 0, range: NSRange(location: start, length: result.length - start)) } }
-                if checklist { append("☐\t", paragraph: paragraph) }
+                if checklist {
+                    append("☐\t", paragraph: paragraph)
+                    result.addAttribute(NotesRichText.taskMarker, value: true, range: NSRange(location: result.length - 2, length: 2))
+                }
                 if !clean(item.label).isEmpty {
                     append(clean(item.label) + ": ", font: .boldSystemFont(ofSize: 14), paragraph: paragraph)
                 }
@@ -529,6 +532,8 @@ enum NotesRichText {
     static let quoteDepth = NSAttributedString.Key("me.nieder.note-ferry.quoteDepth")
     static let taskDepth = NSAttributedString.Key("me.nieder.note-ferry.taskDepth")
     static let codeBlock = NSAttributedString.Key("me.nieder.note-ferry.codeBlock")
+    /// On a task's own ☐ or ☑ and tab only, so a literal box copied from inside a task stays text.
+    static let taskMarker = NSAttributedString.Key("me.nieder.note-ferry.taskMarker")
 
     /// nil when the note holds what Notes would paste wrongly: a table, a nested quote, or a
     /// numbered list that doesn't start at 1 (Notes always numbers from 1).
@@ -554,7 +559,9 @@ enum NotesRichText {
             // as a task counts, so a literal ☐ and tab in a code block or sentence stays text.
             let line = source.substring(with: paragraphRange)
             let task = rich.attribute(taskDepth, at: at, effectiveRange: nil) as? Int
-            if task != nil, line.hasPrefix("☐\t") || line.hasPrefix("☑\t") {
+            let marked = paragraphRange.length >= 2 && rich.attribute(taskMarker, at: at, effectiveRange: nil) as? Bool == true
+                && rich.attribute(taskMarker, at: at + 1, effectiveRange: nil) as? Bool == true
+            if task != nil, marked, line.hasPrefix("☐\t") || line.hasPrefix("☑\t") {
                 paragraph.varint(1, 103)
                 var checklist = Message()
                 checklist.bytes(1, uuid())

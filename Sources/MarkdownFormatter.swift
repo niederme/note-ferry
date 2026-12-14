@@ -103,6 +103,7 @@ enum MarkdownFormatter {
             if case .task = block.kind { semantics[NotesRichText.taskDepth] = taskIndents.count - 1 }
             if code { semantics[NotesRichText.codeBlock] = true }
             styled.addAttributes(semantics, range: NSRange(location: 0, length: styled.length))
+            if case .task = block.kind { styled.addAttribute(NotesRichText.taskMarker, value: true, range: NSRange(location: 0, length: 2)) }
             result.append(styled)
             var ending = "\n"
             if case .list = block.kind, index + 1 < blocks.count, case .list = blocks[index + 1].kind { ending = "\u{2028}\n" }
