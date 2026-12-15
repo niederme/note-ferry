@@ -1121,6 +1121,20 @@ app.localTask?.cancel(); app.localTask = nil
 verify(try app.heldSummaries[cardID] != nil && store.note(cardID).bodyMarkdown == cardBody, "A result was applied over a context edit waiting to save")
 verify(try store.note(cardID).contextText == "Friday means the 21st." && store.note(cardID).hasSource, "The context edit was lost or the source discarded")
 app.heldSummaries[cardID] = nil
+// An imported Wispr Flow meeting opens on its speaker question and says where it came from (S41).
+let speakerQuestion = ClarificationQuestion(question: "Wispr Flow didn’t name Speaker 3. Who is it?", excerpt: "I'll draft the invite.", options: ["Priya Raman"])
+let imported = try store.importMeeting(source: WisprFlowSource.sourceID, id: "ui-meeting", text: "Maya: Welcome.\n\nSpeaker 3: I'll draft the invite.",
+                                       context: "Meeting: Harbor sync. Recorded in Wispr Flow. Speakers: Maya, Speaker 3.",
+                                       date: Date(timeIntervalSince1970: 1_797_256_800), dateSource: "Wispr Flow", questions: [speakerQuestion], provider: .codex)
+let importedAgain = try store.importMeeting(source: WisprFlowSource.sourceID, id: "ui-meeting", text: "Other", context: "", date: Date(),
+                                            dateSource: "Wispr Flow", questions: [], provider: .codex)
+verify(imported.isNew && !importedAgain.isNew && importedAgain.note.id == imported.note.id, "The same meeting became two notes")
+app.library!.open(imported.note.id)
+verify(app.showingQuestions && app.contextPane.answers.fields.count == 1, "An imported meeting didn't open on its speaker question")
+let importedRows = app.inspectorGroups().flatMap(\.1)
+verify(importedRows.contains { $0 == ("From", "Wispr Flow") } && importedRows.contains { $0.0 == "Date" && $0.1.contains("from Wispr Flow") },
+       "Details don't say the note came from Wispr Flow")
+app.library!.open(firstID)
 // And an answer changed in Context on a note with no summary yet.
 let answerRunID = try store.createNote().id
 try store.saveSource(answerRunID, text: "Jamie: Send it Friday. Alex reviews it first, then Sam signs. Priya books the venue, Sam owns the budget review, and Lee confirms the delivery address before the call.", context: "")

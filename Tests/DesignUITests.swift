@@ -244,4 +244,27 @@ let lateFeedback = descendants(setup.contentView!).compactMap { $0 as? NSTextFie
 verify(!settingsController.checkingKey && lateFeedback.contains("OpenAI API key removed from Keychain.") && !lateFeedback.contains("Connected."),
        "A late reply for a removed key changed Settings")
 setup.orderOut(nil)
+// Meeting sources: off by default, needs history and Wispr Flow, and remembers when it was turned on (S41).
+settingsController.meetingSources = MeetingSourceSettings(defaults: preferences)
+var meetingChange: String?? = nil
+settingsController.onMeetingSourcesChange = { meetingChange = $0 }
+settingsController.wisprInstalled = { false }
+settingsController.show()
+let settingsWindow = NSApp.windows.first { $0.title == "Settings" || $0 === setup }!
+verify(visible(settingsController.wisprToggle) && !settingsController.wisprToggle.isEnabled && settingsController.wisprToggle.state == .off,
+       "Wispr Flow could be turned on though it isn't installed")
+settingsController.wisprInstalled = { true }
+settingsController.history.choice = .keep
+settingsController.refreshHistory()
+verify(settingsController.wisprToggle.isEnabled && !visible(settingsController.notificationTitlesToggle), "Wispr Flow can't be turned on with history on")
+settingsController.wisprToggle.performClick(nil)
+verify(settingsController.meetingSources.enabledSince(WisprFlowSource.sourceID) != nil && meetingChange == .some(nil)
+       && visible(settingsController.notificationTitlesToggle), "Turning Wispr Flow on wasn't saved with its start time")
+try capture(settingsWindow, "settings-meeting-sources")
+settingsController.wisprToggle.performClick(nil)
+verify(!settingsController.meetingSources.isEnabled(WisprFlowSource.sourceID) && meetingChange == .some(WisprFlowSource.sourceID),
+       "Turning Wispr Flow off didn't say so")
+settingsController.history.choice = .dontKeep
+settingsController.refreshHistory()
+settingsWindow.orderOut(nil)
 print("Passed \(designChecks) design UI checks. No network, Keychain writes, model requests, or general clipboard writes.")

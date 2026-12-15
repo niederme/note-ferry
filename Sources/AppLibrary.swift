@@ -72,6 +72,7 @@ extension AppDelegate {
         // Text already in the window becomes the first note.
         if mode == .input { noteTextChanged() }
         refreshLibraryControls()
+        applyMeetingSources()
     }
 
     /// Returns false, leaving history on, when the open note couldn't be saved and the person
@@ -93,6 +94,7 @@ extension AppDelegate {
         interviewAutosaver = nil
         contextAutosaver = nil
         library = nil
+        applyMeetingSources()
         currentNoteID = nil
         summaryUndo = nil; summaryTarget = nil
         columns.showLibrary(nil)

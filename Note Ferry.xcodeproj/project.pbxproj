@@ -29,6 +29,7 @@
 		7D59678244765DA1EB6CCDE4 /* AppLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBB9A7204B89B33AA8BC096A /* AppLibrary.swift */; };
 		817F0F52A75AA42B9CB11704 /* AppAutomation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7734E39E835E4D2D821E3A22 /* AppAutomation.swift */; };
 		8A021F19CDDAE3FE887B6021 /* MarkdownFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D9D9E5AE8004927DA995386 /* MarkdownFormatter.swift */; };
+		9C99DE43B6FA973ECACE779A /* MeetingSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = D62EDD7A788130A8499C444C /* MeetingSources.swift */; };
 		A1600CE1026511160FDB1519 /* SettingsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = BADCE6A69DF5F2D902F91972 /* SettingsWindow.swift */; };
 		A34CDC16873F0A04DCD4BD92 /* AutomationWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CD8E5AF4F7904B995BED303 /* AutomationWindow.swift */; };
 		A82FC670A4222811DFD39F7D /* Autosave.swift in Sources */ = {isa = PBXBuildFile; fileRef = D92891458F4A0144A3C319F0 /* Autosave.swift */; };
@@ -37,6 +38,7 @@
 		B1458ADBF253659A9F2F9B0A /* ProviderSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6538C6A5ACE578ADF38555E2 /* ProviderSettings.swift */; };
 		B2BABFAC3992A84FC7681E71 /* Core.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99AEB9F31C0DB7834DF5EEDB /* Core.swift */; };
 		B4762DEF84580B9DDC8DFA58 /* AppSummaryRuns.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CFF84A3C4A2BE455C77D205 /* AppSummaryRuns.swift */; };
+		BB480BAB9F7FAEABB2896E26 /* AppMeetingImports.swift in Sources */ = {isa = PBXBuildFile; fileRef = D860EB73A8CE27820E5390D8 /* AppMeetingImports.swift */; };
 		BB7665FCF77647BAF45EEA75 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CB95A0AFA2462E178E3ECD02 /* Sparkle.framework */; };
 		BD377A239D9DF28C02CCFF2D /* SummaryPrompt.txt in Resources */ = {isa = PBXBuildFile; fileRef = 7E28FFB786781A82528C4282 /* SummaryPrompt.txt */; };
 		C67DB0FE82027F0FBF2676B1 /* HistorySettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 119286DBBE1BCF29EBC05841 /* HistorySettings.swift */; };
@@ -127,6 +129,7 @@
 		A1A5DCFA9FAEF7B701ADFBB8 /* NoteCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteCopy.swift; sourceTree = "<group>"; };
 		A2AD86BB78EE511ED2B5E66F /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 		A4827DE2DF5ABB3E193D56CC /* AutomationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationTests.swift; sourceTree = "<group>"; };
+		A5121729C859726F0B177932 /* MeetingImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingImportTests.swift; sourceTree = "<group>"; };
 		B12E0718A4F50E1295702C73 /* Interview.schema.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Interview.schema.json; sourceTree = "<group>"; };
 		B1BD9684F06E243508BFDF32 /* Makefile */ = {isa = PBXFileReference; path = Makefile; sourceTree = "<group>"; };
 		B360DFD0944443B0BFF76F4A /* app-icon.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "app-icon.png"; sourceTree = "<group>"; };
@@ -146,7 +149,9 @@
 		CD1316CC4541F32878E09B5A /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		CEAA282861BFFC0DA53F6F70 /* 1.2.4.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = 1.2.4.md; sourceTree = "<group>"; };
 		D20B8A9EC79365191A7896C5 /* 2.0-interview.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = "2.0-interview.jpg"; sourceTree = "<group>"; };
+		D62EDD7A788130A8499C444C /* MeetingSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingSources.swift; sourceTree = "<group>"; };
 		D7396F82052CDD1E451D6BE4 /* 2.0-summary.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = "2.0-summary.jpg"; sourceTree = "<group>"; };
+		D860EB73A8CE27820E5390D8 /* AppMeetingImports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMeetingImports.swift; sourceTree = "<group>"; };
 		D92891458F4A0144A3C319F0 /* Autosave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Autosave.swift; sourceTree = "<group>"; };
 		DAB0CDFAFD81D68E2EA9AE82 /* InterviewWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterviewWindow.swift; sourceTree = "<group>"; };
 		DB53A0A606A7A3248AF34BC6 /* fixture.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = fixture.json; sourceTree = "<group>"; };
@@ -275,6 +280,7 @@
 			children = (
 				7734E39E835E4D2D821E3A22 /* AppAutomation.swift */,
 				DBB9A7204B89B33AA8BC096A /* AppLibrary.swift */,
+				D860EB73A8CE27820E5390D8 /* AppMeetingImports.swift */,
 				6C636B5F6CD09CE2F08BB8A4 /* AppNoteStates.swift */,
 				DF18682E81FCA71D3A547629 /* AppSummaryEditor.swift */,
 				5CFF84A3C4A2BE455C77D205 /* AppSummaryRuns.swift */,
@@ -301,6 +307,7 @@
 				A0C64FEA22A29A3AA80DD17F /* LocalSummarizer.swift */,
 				43688D7348230BD3C1EF3745 /* main.swift */,
 				3D9D9E5AE8004927DA995386 /* MarkdownFormatter.swift */,
+				D62EDD7A788130A8499C444C /* MeetingSources.swift */,
 				A1A5DCFA9FAEF7B701ADFBB8 /* NoteCopy.swift */,
 				4FC0139C5B74A176DA6427EF /* OpenAIRunner.swift */,
 				6538C6A5ACE578ADF38555E2 /* ProviderSettings.swift */,
@@ -358,6 +365,7 @@
 				80D2DEADF8C48B5F8900C3E5 /* LibraryTests.swift */,
 				B3B590F4E3E16DAF52160E3B /* LibraryUITests.swift */,
 				46EBC038426DDF7E12923CA7 /* markdown-patterns.md */,
+				A5121729C859726F0B177932 /* MeetingImportTests.swift */,
 				9F4B9ABA2C5AF54894A10888 /* mock-codex.sh */,
 			);
 			path = Tests;
@@ -462,6 +470,7 @@
 			files = (
 				817F0F52A75AA42B9CB11704 /* AppAutomation.swift in Sources */,
 				7D59678244765DA1EB6CCDE4 /* AppLibrary.swift in Sources */,
+				BB480BAB9F7FAEABB2896E26 /* AppMeetingImports.swift in Sources */,
 				50CFFEB2D13C19EB86210C37 /* AppNoteStates.swift in Sources */,
 				E3557016FCCAB94EAB261CE1 /* AppSummaryEditor.swift in Sources */,
 				B4762DEF84580B9DDC8DFA58 /* AppSummaryRuns.swift in Sources */,
@@ -487,6 +496,7 @@
 				79A3545D86BFE05350059414 /* LiveMarkdown.swift in Sources */,
 				DA38A5D445647A08B2A13B3B /* LocalSummarizer.swift in Sources */,
 				8A021F19CDDAE3FE887B6021 /* MarkdownFormatter.swift in Sources */,
+				9C99DE43B6FA973ECACE779A /* MeetingSources.swift in Sources */,
 				F8F24CDE08F0D9E886ACC317 /* NoteCopy.swift in Sources */,
 				631C135D3242807CE42C6D46 /* OpenAIRunner.swift in Sources */,
 				B1458ADBF253659A9F2F9B0A /* ProviderSettings.swift in Sources */,

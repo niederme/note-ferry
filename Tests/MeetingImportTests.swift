@@ -1,0 +1,194 @@
+import Foundation
+import SQLite3
+
+// Wispr Flow import checks (S41), against a made-up Wispr Flow folder. Called from CoreTests.main.
+extension CoreTests {
+    /// A folder shaped like Wispr Flow's: `flow.sqlite` with a Meetings table, and transcripts.
+    final class FakeWispr {
+        let directory: URL
+        init() throws {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent("note-ferry-wispr-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory.appendingPathComponent("meetings"), withIntermediateDirectories: true)
+            try exec("""
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE Meetings (id VARCHAR(36) PRIMARY KEY, title TEXT, notes TEXT, summary TEXT, speakerMap TEXT,
+                  createdAt DATETIME NOT NULL, modifiedAt DATETIME NOT NULL, endedAt INTEGER, isDeleted TINYINT(1) NOT NULL DEFAULT 0,
+                  finalized TINYINT(1) NOT NULL DEFAULT 0, transcriptReady TINYINT(1) NOT NULL DEFAULT 0, refineStatus TEXT,
+                  latestRecordingStopSeq INTEGER NOT NULL DEFAULT 0, refinePipelineRanThroughStopSeq INTEGER NOT NULL DEFAULT 0,
+                  calendarOccurrenceStartAtUtc INTEGER, recordedMs INTEGER, speakerAssignments TEXT, participantNames TEXT);
+                """)
+        }
+        func exec(_ sql: String) throws {
+            var db: OpaquePointer?
+            guard sqlite3_open(directory.appendingPathComponent("flow.sqlite").path, &db) == SQLITE_OK else { throw AppError.message("open") }
+            defer { sqlite3_close(db) }
+            var error: UnsafeMutablePointer<CChar>?
+            guard sqlite3_exec(db, sql, nil, nil, &error) == SQLITE_OK else { throw AppError.message(String(cString: error!)) }
+        }
+        static func quote(_ text: String?) -> String { text.map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" } ?? "NULL" }
+        func add(_ id: String, title: String = "Harbor sync", created: String, endedMs: Int64, recordedMs: Int64? = nil, calendarMs: Int64? = nil,
+                 finalized: Bool = true, ready: Bool = true, status: String? = "complete", stops: (Int, Int) = (1, 1), deleted: Bool = false,
+                 assignments: String? = nil, invitees: String? = nil, lines: [String]? = nil) throws {
+            try exec("""
+                INSERT OR REPLACE INTO Meetings (id, title, createdAt, modifiedAt, endedAt, isDeleted, finalized, transcriptReady, refineStatus,
+                  latestRecordingStopSeq, refinePipelineRanThroughStopSeq, calendarOccurrenceStartAtUtc, recordedMs, speakerAssignments, participantNames)
+                VALUES ('\(id)', \(Self.quote(title)), '\(created)', '\(created)', \(endedMs), \(deleted ? 1 : 0), \(finalized ? 1 : 0), \(ready ? 1 : 0),
+                  \(Self.quote(status)), \(stops.0), \(stops.1), \(calendarMs.map(String.init) ?? "NULL"), \(recordedMs.map(String.init) ?? "NULL"),
+                  \(Self.quote(assignments)), \(Self.quote(invitees)));
+                """)
+            if let lines { try write(id, lines) }
+        }
+        func write(_ id: String, _ lines: [String]) throws {
+            let folder = directory.appendingPathComponent("meetings/\(id)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try (lines.joined(separator: "\n") + "\n").write(to: folder.appendingPathComponent("refined.ndjson"), atomically: true, encoding: .utf8)
+        }
+        static func segment(_ speaker: Int, _ text: String) -> String {
+            String(decoding: try! JSONSerialization.data(withJSONObject: ["id": UUID().uuidString, "timestamp": "00:01", "text": text,
+                                                                         "speaker": ["id": speaker, "source": "refined", "name": NSNull()]]), as: UTF8.self)
+        }
+    }
+
+    static func meetingImportTests() throws {
+        let wispr = try FakeWispr()
+        defer { try? FileManager.default.removeItem(at: wispr.directory) }
+        let source = WisprFlowSource(directory: wispr.directory)
+        check(source.isInstalled, "The made-up Wispr Flow folder wasn't found")
+        try source.checkFormat()
+        check(!WisprFlowSource(directory: wispr.directory.appendingPathComponent("missing")).isInstalled, "A missing Wispr Flow counted as installed")
+
+        // 2026-12-14 09:00 EST is 14:00 UTC.
+        let nine: Int64 = 1_797_256_800_000
+        let hour: Int64 = 3_600_000
+        let words = String(repeating: "we should ship the beta on March third ", count: 4)
+        let talk = [FakeWispr.segment(1, "Thanks for joining. " + words), FakeWispr.segment(2, "Engineering can be ready. " + words),
+                    FakeWispr.segment(2, "If we cut offline sync."), FakeWispr.segment(3, "I'll draft the invite. " + words),
+                    FakeWispr.segment(4, "Sounds good."), FakeWispr.segment(1, "Great, thanks.")]
+        let assignments = #"{"1":{"user":null,"dom":null,"mic":null,"llm":{"name":"Guess Name"}},"2":{"user":{"name":"Leo Park"},"llm":{"name":"Wrong Guess"}},"3":{"user":null,"llm":null},"4":{}}"#
+        try wispr.add("ready", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour, recordedMs: hour, assignments: assignments,
+                      invitees: #"["Priya Raman","Leo Park","Sam Lee"]"#, lines: talk)
+        try wispr.add("unfinished", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour, finalized: false, lines: talk)
+        // Seen on a real resumed meeting: finalized and complete, but refined only up to the pause.
+        try wispr.add("resumed", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + 3 * hour, stops: (2, 1), lines: talk)
+        try wispr.add("refining", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour, status: "awaiting_audio", lines: talk)
+        try wispr.add("no-file", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour)
+        try wispr.add("old", created: "2026-12-10 09:00:00.000 -05:00", endedMs: nine - 96 * hour, lines: talk)
+        try wispr.add("gone", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour, deleted: true, lines: talk)
+
+        let since = Date(timeIntervalSince1970: Double(nine) / 1000)
+        let listed = Dictionary(uniqueKeysWithValues: try source.meetings(endedSince: since).map { ($0.id, $0) })
+        check(listed["old"] == nil, "A meeting that ended before the switch was turned on was listed")
+        check(listed["ready"]?.waitingFor == nil && listed["ready"]?.transcriptStamp != nil, "A finished meeting wasn't ready")
+        check(listed["unfinished"]?.waitingFor != nil, "An unfinalized meeting was ready")
+        check(listed["resumed"]?.waitingFor?.contains("resumed") == true, "A resumed meeting refined only up to its pause was ready")
+        check(listed["refining"]?.waitingFor != nil, "A meeting still refining was ready")
+        check(listed["no-file"]?.waitingFor != nil, "A meeting without a refined transcript was ready")
+        check(listed["gone"]?.isDeleted == true, "A deleted meeting wasn't flagged")
+
+        let meeting = try source.meeting("ready")
+        check(meeting.speaker("1").name == "Guess Name" && meeting.speaker("1").origin == "llm", "A guessed name wasn't used")
+        check(meeting.speaker("2").name == "Leo Park" && meeting.speaker("2").origin == "user", "The person's own correction didn't win over a guess")
+        check(meeting.speaker("3").name == nil && meeting.speaker("3").label == "Speaker 3", "An unnamed speaker got a name")
+        check(meeting.sourceText.hasPrefix("Guess Name: Thanks for joining.") && meeting.sourceText.contains("Leo Park: Engineering can be ready. ")
+              && meeting.sourceText.contains("If we cut offline sync.\n\nSpeaker 3: I'll draft"), "Turns weren't joined and labelled: \(meeting.sourceText.prefix(300))")
+        check(meeting.context.contains("Speakers: Guess Name, Leo Park, Speaker 3, Speaker 4.") && meeting.context.hasPrefix("Meeting: Harbor sync."),
+              "The context doesn't name the speakers: \(meeting.context)")
+        check(Calendar.current.isDate(meeting.startedAt, inSameDayAs: since) && meeting.dateSource == "Wispr Flow", "The recording start wasn't the date")
+        let questions = meeting.speakerQuestions
+        check(questions.count == 1 && questions[0].question.contains("Speaker 3") && meeting.sourceText.contains(questions[0].excerpt)
+              && questions[0].options == ["Priya Raman", "Sam Lee"], "Unnamed speakers weren't asked about well: \(questions)")
+        check(InterviewBatch(questions: questions).questions.allSatisfy { $0.excerpt.isEmpty || meeting.sourceText.contains($0.excerpt) }, "A speaker question quoted text that isn't in the source")
+
+        // A note made days ahead of a calendar meeting takes the calendar start.
+        try wispr.add("ahead", created: "2026-12-11 08:00:00.000 -05:00", endedMs: nine + hour, recordedMs: hour, calendarMs: nine, lines: talk)
+        let ahead = try source.meeting("ahead")
+        check(ahead.startedAt == since && ahead.dateSource.contains("calendar"), "A note made ahead of its meeting took the wrong date")
+        try wispr.write("broken", [FakeWispr.segment(1, "Hello"), "{\"text\": \"cut off"])
+        try wispr.add("broken", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour)
+        rejects({ _ = try source.meeting("broken") }, "A half-written transcript was read")
+
+        // The importer, with a real library.
+        let (store, folder) = try temporaryLibrary()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let suite = "me.nieder.note-ferry.meeting-tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = MeetingSourceSettings(defaults: defaults)
+        let queueURL = folder.appendingPathComponent("meeting-imports.json")
+        func importer(_ queue: MeetingQueue) -> MeetingImporter {
+            MeetingImporter(sources: [source], settings: settings, queue: queue, settleTime: 20) { meeting in
+                let made = try store.importMeeting(source: meeting.source, id: meeting.id, text: meeting.sourceText, context: meeting.context,
+                                                   date: meeting.startedAt, dateSource: meeting.dateSource, questions: meeting.speakerQuestions, provider: .claude)
+                return (made.note.id, made.isNew)
+            }
+        }
+        let first = importer(MeetingQueue(url: queueURL))
+        check(first.reconcile(now: since.addingTimeInterval(7200)).isEmpty, "A source that's off imported something")
+        settings.setEnabled(WisprFlowSource.sourceID, true, now: since)
+        let start = since.addingTimeInterval(7200)
+        check(first.reconcile(now: start).isEmpty, "A meeting was imported before its transcript settled")
+        check(first.queue[WisprFlowSource.sourceID, "ready"]?.detail?.contains("settle") == true, "The settling meeting wasn't queued")
+        check(first.reconcile(now: start.addingTimeInterval(5)).isEmpty, "A meeting was imported before the settle time passed")
+        let made = first.reconcile(now: start.addingTimeInterval(25))
+        check(made.count == 2 && Set(made.map(\.title)) == ["Harbor sync"], "Finished meetings weren't imported once each: \(made)")
+        let readyNote = try XCTUnwrapNote(store, made, meeting: "ready")
+        check(readyNote.importSource == WisprFlowSource.sourceID && readyNote.importID == "ready" && readyNote.meetingDateSource == "Wispr Flow"
+              && readyNote.meetingDate == meeting.startedAt && readyNote.contextText == meeting.context, "The imported note lost where it came from")
+        check(try store.source(for: readyNote.id)?.text == meeting.sourceText, "The imported note's source isn't the transcript")
+        let progress = InterviewProgress.decode(readyNote.interviewJSON)
+        check(readyNote.status == .interviewing && progress?.pending.map(\.question) == questions && progress?.sourceRevisionID == readyNote.sourceRevisionID,
+              "The speaker question wasn't waiting on the note")
+        check(try store.notes(in: .readyToSummarize).contains { $0.id == readyNote.id }, "The imported meeting isn't in Ready to Summarize")
+        check(first.reconcile(now: start.addingTimeInterval(60)).isEmpty, "A meeting was imported twice")
+        check(first.queue[WisprFlowSource.sourceID, "resumed"]?.state == .waiting && first.queue[WisprFlowSource.sourceID, "gone"] == nil,
+              "Waiting and deleted meetings weren't kept apart")
+
+        // The queue survives a restart; losing it still never makes a second note.
+        let reopened = importer(MeetingQueue(url: queueURL))
+        check(reopened.queue[WisprFlowSource.sourceID, "ready"]?.state == .imported && reopened.reconcile(now: start.addingTimeInterval(90)).isEmpty,
+              "The queue didn't survive a restart")
+        try FileManager.default.removeItem(at: queueURL)
+        let forgetful = importer(MeetingQueue(url: queueURL))
+        _ = forgetful.reconcile(now: start.addingTimeInterval(100))
+        let readyCount = try store.notes(in: .all).filter { $0.importID == "ready" }.count
+        check(forgetful.reconcile(now: start.addingTimeInterval(130)).isEmpty && readyCount == 1,
+              "A lost queue made a second note for the same meeting")
+
+        // A resumed meeting waits until Wispr Flow refines the rest, then settles before import.
+        try wispr.add("resumed", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + 3 * hour, stops: (2, 2), lines: talk + [FakeWispr.segment(1, "After the pause.")])
+        check(forgetful.reconcile(now: start.addingTimeInterval(200)).isEmpty, "A newly refined resumed meeting skipped settling")
+        let resumed = forgetful.reconcile(now: start.addingTimeInterval(230))
+        check(resumed.count == 1, "The resumed meeting wasn't imported once refined")
+        let resumedText = try store.source(for: resumed[0].noteID)?.text ?? ""
+        check(resumedText.hasSuffix("Speaker 1: Great, thanks. After the pause."), "The resumed meeting lost its second part")
+
+        // A transcript that changes while settling starts the wait again.
+        try wispr.add("late", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + 2 * hour, lines: talk)
+        _ = forgetful.reconcile(now: start.addingTimeInterval(300))
+        try wispr.write("late", talk + [FakeWispr.segment(4, "One more thing about the launch date and the invite list.")])
+        check(forgetful.reconcile(now: start.addingTimeInterval(330)).isEmpty, "A transcript still changing was imported")
+        check(forgetful.reconcile(now: start.addingTimeInterval(355)).count == 1, "A settled transcript wasn't imported")
+
+        // Turning the switch off drops waiting meetings; imported ones stay known.
+        try wispr.add("waiting", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + 2 * hour, finalized: false, lines: talk)
+        _ = forgetful.reconcile(now: start.addingTimeInterval(400))
+        settings.setEnabled(WisprFlowSource.sourceID, false)
+        forgetful.queue.dropWaiting(source: WisprFlowSource.sourceID)
+        check(forgetful.queue[WisprFlowSource.sourceID, "waiting"] == nil && forgetful.queue[WisprFlowSource.sourceID, "ready"]?.state == .imported,
+              "Turning the source off kept waiting meetings or forgot imported ones")
+        check(forgetful.reconcile(now: start.addingTimeInterval(500)).isEmpty, "A source turned off kept importing")
+
+        // A changed format stops imports with a clear error, rather than guessing.
+        try wispr.exec("ALTER TABLE Meetings RENAME COLUMN finalized TO isFinal;")
+        settings.setEnabled(WisprFlowSource.sourceID, true, now: since)
+        _ = forgetful.reconcile(now: start.addingTimeInterval(600))
+        check(forgetful.lastError[WisprFlowSource.sourceID]?.contains("format") == true, "A changed Wispr Flow format wasn't reported")
+    }
+
+    static func XCTUnwrapNote(_ store: LibraryStore, _ made: [MeetingImporter.Imported], meeting id: String) throws -> LibraryNote {
+        guard let note = try made.map({ try store.note($0.noteID) }).first(where: { $0.importID == id }) else {
+            fatalError("No note was imported for \(id)")
+        }
+        return note
+    }
+}

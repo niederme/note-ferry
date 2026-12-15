@@ -253,8 +253,9 @@ extension AppDelegate: NSToolbarDelegate {
         } else {
             summaryRows.append(("Status", "Not summarized yet"))
         }
-        let sourceRows: [(String, String)] = source?.text.map { [("Kept", "On this Mac"), ("Length", "\(words($0).formatted()) words")] }
+        var sourceRows: [(String, String)] = source?.text.map { [("Kept", "On this Mac"), ("Length", "\(words($0).formatted()) words")] }
             ?? [("Kept", note.summaryJSON == nil ? "No source yet" : "Not kept")]
+        if let origin = note.importSource { sourceRows.insert(("From", Self.importSourceName(origin)), at: 0) }
         return [("Note", noteRows), (note.kind == .format ? "Formatted text" : "Summary", summaryRows), ("Source", sourceRows)]
     }
 

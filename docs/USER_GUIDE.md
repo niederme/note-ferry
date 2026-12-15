@@ -88,6 +88,17 @@ With notes kept, the window has three columns: folders, a list of notes, and the
 
 **Settings > History & Privacy** turns history and **Keep source text** on or off, empties Recently Deleted, and deletes all history. Turning history off keeps notes you already have until you delete them.
 
+## Import meetings from Wispr Flow
+
+With **Keep note history** on, turn on **Wispr Flow** under **Settings → Meeting sources**. Each Wispr Flow meeting that ends after that arrives on its own as a note in **Ready to Summarize**. Meetings from before you turned it on aren't imported.
+
+- A meeting arrives once Wispr Flow has finished its refined transcript and the file has stopped changing, usually a minute or two after the meeting ends. Note Ferry never imports a live or half-finished transcript. A paused and resumed meeting waits until Wispr Flow has refined the part after the pause.
+- Speakers keep the names Wispr Flow gave them; names you corrected in Wispr Flow win over its guesses. When it couldn't name someone who spoke a fair amount, the note opens on a question asking who they are, with names from the calendar invitation as suggestions. Imported meetings always get questions before summarizing, whatever the interview setting.
+- The note's date is when the recording started. **Details** shows Wispr Flow as where the note came from.
+- A notification says when a meeting is ready to summarize. Turn off **Show meeting titles in notifications** to leave the title out. Notifications never include the transcript or names.
+- Nothing goes to a summarizer until you choose **Summarize**. The same meeting never becomes two notes, even after quitting or turning the switch off and on.
+- Note Ferry checks when it opens, when the Mac wakes, shortly after Wispr Flow writes a transcript, and once a minute. While Note Ferry is quit nothing is imported; it catches up next time it opens.
+
 ## Working with summaries
 
 Summaries include key takeaways, action items, and detailed topic sections, with bold headings and spaced bullets. The title starts with the date the summary was made, written as YYYYMMDD, for example “20261202 Weekly sync”. Open questions and unclear transcription details are called out when relevant. Review important details, since AI summaries can contain mistakes.

@@ -327,6 +327,55 @@ final class LibraryStore {
         }
     }
 
+    /// A meeting from another app (S41), made in one save. A note already made for the same
+    /// source and meeting id, even one in Recently Deleted, is returned instead, so a meeting
+    /// never becomes two notes. `questions` are asked before anything goes to a model.
+    func importMeeting(source: String, id importID: String, text: String, context contextText: String, date: Date, dateSource: String,
+                       questions: [ClarificationQuestion], provider: SummaryProvider, folderID: UUID? = nil,
+                       timeZone: TimeZone = .current, now: Date = Date()) throws -> (note: LibraryNote, isNew: Bool) {
+        guard !text.isEmpty, text.utf8.count <= Self.maxTextBytes, contextText.utf8.count <= Self.maxTextBytes else { throw LibraryError.tooLarge }
+        return try perform {
+            let request = NSFetchRequest<NSManagedObject>(entityName: "Note")
+            request.predicate = NSPredicate(format: "importSource == %@ AND importID == %@", source, importID)
+            request.fetchLimit = 1
+            if let existing = try self.context.fetch(request).first { return (try self.snapshot(existing), false) }
+            let note = NSEntityDescription.insertNewObject(forEntityName: "Note", into: self.context)
+            let noteID = UUID(), sourceRevision = UUID()
+            note.setValue(noteID, forKey: "id")
+            note.setValue(now, forKey: "createdAt")
+            note.setValue(date, forKey: "sortDate")
+            note.setValue(date, forKey: "meetingDate")
+            note.setValue(dateSource, forKey: "meetingDateSource")
+            note.setValue(timeZone.identifier, forKey: "meetingTimeZone")
+            note.setValue(LibraryNote.Kind.summary.rawValue, forKey: "kind")
+            note.setValue("", forKey: "bodyMarkdown")
+            note.setValue(source, forKey: "importSource")
+            note.setValue(importID, forKey: "importID")
+            note.setValue(contextText, forKey: "contextText")
+            note.setValue(sourceRevision, forKey: "sourceRevisionID")
+            note.setValue(true, forKey: "hasSource")
+            if let folderID { note.setValue(try self.fetchFolder(folderID), forKey: "folder") }
+            let record = self.insertSource(noteID: noteID, now: now)
+            record.setValue(text, forKey: "sourceText")
+            record.setValue(contextText, forKey: "contextText")
+            record.setValue(sourceRevision, forKey: "sourceRevisionID")
+            var status = LibraryNote.Status.readyToSummarize
+            if !questions.isEmpty {
+                var progress = InterviewProgress(provider: provider.rawValue, sourceRevisionID: sourceRevision)
+                progress.pending = questions.map { Clarification(id: UUID().uuidString, question: $0, answer: "") }
+                progress.round = 1
+                progress.drafts = Array(repeating: "", count: questions.count)
+                progress.selectedOptions = Array(repeating: nil, count: questions.count)
+                note.setValue(progress.json(), forKey: "interviewJSON")
+                status = .interviewing
+            }
+            note.setValue(status.rawValue, forKey: "status")
+            self.bumpRevision(note, now: now)
+            do { try self.save() } catch { self.context.rollback(); throw error }
+            return (try self.snapshot(note), true)
+        }
+    }
+
     /// Saves only the note's own context, from the Context view. The source stays as it is,
     /// kept or not, and a summary made before the change shows as possibly out of date.
     @discardableResult
