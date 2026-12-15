@@ -335,10 +335,11 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
             keyStatus.stringValue = hasKey ? "Key saved" : "Connect OpenAI"
             keyInstructions.isHidden = true
             keyFields.isHidden = false; pasteKeyButton.isHidden = false
-            saveKeyButton.title = hasKey ? (connectionFailed ? "Retry connection" : "Update connection") : "Connect"
+            let verified = hasKey && settings.openAIKeyVerified
+            saveKeyButton.title = hasKey ? (verified ? "Update connection" : "Retry connection") : "Connect"
             removeKeyButton.isHidden = !hasKey; getKeyButton.isHidden = hasKey
             for control in [workspaceLabel, workspaceField, workspaceHelpButton, changeWorkspaceButton] as [NSView] { control.isHidden = true }
-            if onboarding && !welcome { doneButton.isEnabled = hasKey && !checkingKey && !connectionFailed }
+            if onboarding && !welcome { doneButton.isEnabled = verified && !checkingKey }
         }
         if chosen == .claude {
             let hasKey = (try? credentials.hasClaudeAPIKey()) ?? false
@@ -575,7 +576,10 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
                 key = saved
             } else {
                 key = try ProviderSettings.validatedOpenAIAPIKey(entered)
-                if try openAICredentials.hasOpenAIAPIKey() { replacement = key } else { try openAICredentials.saveOpenAIAPIKey(key) }
+                if try openAICredentials.hasOpenAIAPIKey() { replacement = key } else {
+                    try openAICredentials.saveOpenAIAPIKey(key)
+                    settings.openAIKeyVerified = false
+                }
             }
             keyCheckGeneration += 1
             let generation = keyCheckGeneration
@@ -594,10 +598,11 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
                             do { try self.openAICredentials.saveOpenAIAPIKey(replacement) }
                             catch { self.refresh(); self.showFeedback(error.localizedDescription, isError: true); return }
                         }
+                        self.settings.openAIKeyVerified = true
                         self.refresh(); self.showFeedback(replacement == nil ? "Connected." : "Saved in Keychain. Connected.")
                     case .failure(let error):
                         // A rejected replacement leaves the saved key, which still works, in place.
-                        if replacement == nil { self.connectionFailed = true }
+                        if replacement == nil { self.connectionFailed = true; self.settings.openAIKeyVerified = false }
                         self.refresh()
                         self.showFeedback(error.localizedDescription + (replacement == nil ? "" : " Your saved key is unchanged."), isError: true)
                     }
@@ -610,6 +615,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         if chosenProvider == .openAI {
             do {
                 try openAICredentials.deleteOpenAIAPIKey()
+                settings.openAIKeyVerified = false
                 // A check still under way is for the key just removed: drop it and its spinner state.
                 keyCheckGeneration += 1; checkingKey = false
                 clearKeyFields(); connectionFailed = false

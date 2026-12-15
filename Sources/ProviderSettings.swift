@@ -62,6 +62,13 @@ final class ProviderSettings {
          kSecAttrAccount as String: "openai-api-key"]
     }
 
+    /// Whether OpenAI accepted the saved key. A first key is saved before its check, so until this
+    /// is set it can't complete setup, whatever the Settings window did meanwhile.
+    var openAIKeyVerified: Bool {
+        get { defaults.bool(forKey: "openAIKeyVerified") }
+        set { defaults.set(newValue, forKey: "openAIKeyVerified") }
+    }
+
     func hasOpenAIAPIKey() throws -> Bool {
         var query = openAIKeychainQuery
         query[kSecReturnAttributes as String] = true

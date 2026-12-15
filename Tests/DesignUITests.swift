@@ -196,6 +196,30 @@ button("Connect", in: setup).performClick(nil)
 waitForDesignState { button("Get Started", in: setup).isEnabled }
 verify(openAICredentials.value == longKey && secure.stringValue.isEmpty, "The OpenAI key wasn't saved whole, or stayed in the field")
 verify(DesignVerificationProtocol.requests == 2 && testCredentials.value == "synthetic-test-key", "Connecting OpenAI didn't check models and the model, or touched the Claude key")
+// A rejected or unchecked first key can't complete setup, even after switching provider and back (review 2).
+button("Remove key", in: setup).performClick(nil)
+func switchProvider(_ title: String) { provider.selectItem(withTitle: title); NSApp.sendAction(provider.action!, to: provider.target, from: provider) }
+DesignVerificationProtocol.statusCode = 401
+secure.stringValue = longKey
+button("Connect", in: setup).performClick(nil)
+waitForDesignState { !settingsController.checkingKey }
+switchProvider("Claude"); switchProvider("OpenAI")
+verify(openAICredentials.value == longKey && !button("Get Started", in: setup).isEnabled && visible(button("Retry connection", in: setup)),
+       "A rejected first key completed setup after switching provider and back")
+button("Remove key", in: setup).performClick(nil)
+DesignVerificationProtocol.hold = true
+secure.stringValue = longKey
+button("Connect", in: setup).performClick(nil)
+waitForDesignState { !DesignVerificationProtocol.held.isEmpty }
+switchProvider("Claude"); switchProvider("OpenAI")
+DesignVerificationProtocol.hold = false
+DesignVerificationProtocol.statusCode = 200
+DesignVerificationProtocol.release()
+RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+verify(!button("Get Started", in: setup).isEnabled, "An unchecked first key completed setup after switching provider and back")
+button("Retry connection", in: setup).performClick(nil)
+waitForDesignState { button("Get Started", in: setup).isEnabled }
+verify(settings.openAIKeyVerified, "A verified first key couldn't complete setup")
 // A rejected replacement keeps the working key (PR 53 review).
 DesignVerificationProtocol.statusCode = 401
 secure.stringValue = "sk-proj-revoked" + String(repeating: "Zz9", count: 20)
