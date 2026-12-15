@@ -259,6 +259,7 @@ extension AppDelegate {
     }
 
     func clearNoteEditor() {
+        updateSourceButton.isHidden = true
         detachRunView()
         viewingDeletedNote = false
         newTranscript()

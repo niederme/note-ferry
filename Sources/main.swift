@@ -150,6 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var history = HistorySettings.shared
     /// Meetings imported from Wispr Flow (S41), while history and its switch are on.
     let meetingImports = MeetingImportService()
+    /// Whether Wispr Flow revised a note's meeting (S42). Replaced in UI tests.
+    lazy var noteHasRevision: (UUID) -> Bool = { [meetingImports] in meetingImports.hasRevision($0) }
     var makeLibraryStore: () throws -> LibraryStore = { try LibraryStore(directory: LibraryStore.defaultDirectory()) }
     var libraryExists: () -> Bool = {
         (try? LibraryStore.defaultDirectory()).map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Library.sqlite").path) } ?? false
@@ -227,6 +229,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     let contextPane = ContextPane()
     var contextAutosaver: Autosaver<ContextDraft>?
     var confirmReplaceEdits: (NSWindow, @escaping (Bool) -> Void) -> Void = AppDelegate.confirmReplaceEdits
+    var confirmReplaceSource: (NSWindow, @escaping (Bool) -> Void) -> Void = AppDelegate.confirmReplaceSource
+    let updateSourceButton = NSButton(title: "Update Source", target: nil, action: nil)
     var askInterviewSourceChanged: () -> InterviewSourceChoice = AppDelegate.askInterviewSourceChanged
     lazy var historyChoiceWindow = HistoryChoiceWindow()
     var jobID: UUID?
@@ -779,7 +783,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         noteActionButton.target = self
         noteActionButton.action = #selector(noteAction)
         noteActionButton.isHidden = true
-        for view in [newButton, spacer, providerGroup, formatButton, noteActionButton, primaryButton] {
+        updateSourceButton.bezelStyle = .rounded
+        updateSourceButton.target = self
+        updateSourceButton.action = #selector(updateSourceAction)
+        updateSourceButton.isHidden = true
+        updateSourceButton.toolTip = "Replace this note’s source with Wispr Flow’s newer transcript. The summary isn’t changed."
+        for view in [newButton, spacer, providerGroup, formatButton, updateSourceButton, noteActionButton, primaryButton] {
             commandBar.addArrangedSubview(view)
         }
         primaryButton.bezelStyle = .rounded

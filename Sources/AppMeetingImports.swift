@@ -11,6 +11,8 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
     var onOpenNote: ((UUID) -> Void)?
     /// Meetings were imported: refresh the list.
     var onImported: (() -> Void)?
+    /// Wispr Flow revised imported meetings (S42): refresh the open note if it's one of them.
+    var onRevised: ((Set<UUID>) -> Void)?
     /// The default summarizer, for the provider saved with a waiting question.
     var provider: () -> SummaryProvider = { ProviderSettings.shared.defaultProvider }
     private let work = DispatchQueue(label: "me.nieder.note-ferry.meeting-imports")
@@ -25,6 +27,34 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
     private let lifetime = NSLock()
     private var generation = 0
     private var problems: [String: String] = [:]
+    private var revisedNotes: Set<UUID> = []
+    private var store: LibraryStore?
+
+    /// Whether Wispr Flow has a newer transcript for this note than the one it has (S42).
+    func hasRevision(_ noteID: UUID) -> Bool { lifetime.withLock { revisedNotes.contains(noteID) } }
+
+    /// Update Source: replaces the note's source with Wispr Flow's revised transcript, found by
+    /// meeting id. Its context is updated too unless the person edited it. The summary stays as
+    /// it is, shown as made from an older source.
+    func updateSource(_ noteID: UUID, replacingEdits: Bool, completion: @escaping (Error?) -> Void) {
+        guard let importer, let store else { completion(MeetingSourceError.notFound); return }
+        work.async { [weak self] in
+            var failure: Error?
+            do {
+                guard let (source, id) = importer.pendingRevision(noteID: noteID) else { throw MeetingSourceError.notFound }
+                try importer.applyRevision(source: source, id: id) { meeting, entry in
+                    try store.updateSource(noteID, from: meeting, imported: entry, replacingEdits: replacingEdits)
+                }
+            } catch { failure = error }
+            self?.publishRevisions(importer)
+            DispatchQueue.main.async { completion(failure) }
+        }
+    }
+
+    private func publishRevisions(_ importer: MeetingImporter) {
+        let pending = Set(importer.queue.entries.values.filter(\.hasPendingRevision).compactMap(\.noteID))
+        lifetime.withLock { revisedNotes = pending }
+    }
 
     init(settings: MeetingSourceSettings = .shared, wispr: WisprFlowSource = WisprFlowSource()) {
         self.settings = settings; self.wispr = wispr
@@ -50,6 +80,7 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
         }
         guard settings.isEnabled(WisprFlowSource.sourceID), let queueURL = Self.queueURL else { stop(); return }
         settings.resume(WisprFlowSource.sourceID)
+        self.store = store
         if importer == nil {
             let provider = self.provider
             importer = MeetingImporter(sources: [wispr], settings: settings, queue: MeetingQueue(url: queueURL)) { meeting in
@@ -73,7 +104,8 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         wakeObserver = nil
         importer = nil
-        lifetime.withLock { generation += 1; problems = [:] }
+        store = nil
+        lifetime.withLock { generation += 1; problems = [:]; revisedNotes = [] }
     }
 
     /// A switch was turned off: forget its waiting meetings. Meetings already imported stay
@@ -127,11 +159,14 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
                 return true
             }
             guard current else { return }
+            let revised = Set(importer.revised.map(\.noteID))
+            self.publishRevisions(importer)
             // A meeting seen this pass is settling: look again once it has had time to.
             let next = importer.nextCheck?.timeIntervalSinceNow
             DispatchQueue.main.async {
                 guard self.lifetime.withLock({ self.generation == started }) else { return }
                 if let next, next < 60 { self.checkAfter(max(1, next + 1)) }
+                if !revised.isEmpty { self.onRevised?(revised) }
                 guard !made.isEmpty else { return }
                 self.onImported?()
                 for note in made { self.notify(note) }
@@ -188,6 +223,53 @@ extension AppDelegate {
             self.openNote(id)
         }
         meetingImports.onImported = { [weak self] in self?.library?.reload() }
+        meetingImports.onRevised = { [weak self] notes in
+            guard let self, let id = self.currentNoteID, notes.contains(id) else { return }
+            self.refreshSourceUpdate()
+        }
         meetingImports.update(store: libraryStore)
+    }
+
+    // MARK: Update Source (S42)
+
+    /// Shows the notice and Update Source when Wispr Flow has revised the open note's meeting.
+    func refreshSourceUpdate() {
+        let pending = library != nil && !viewingDeletedNote && mode != .processing
+            && currentNoteID.map(noteHasRevision) == true
+        updateSourceButton.isHidden = !pending
+        updateSourceButton.isEnabled = canSwitchNotes && !isRunningSummary
+        if pending { detail.stringValue = "Wispr Flow has a newer transcript of this meeting. Update Source to use it; the summary won’t change." }
+    }
+
+    @objc func updateSourceAction() { updateSourceFromMeeting(replacingEdits: false) }
+
+    static func confirmReplaceSource(_ window: NSWindow, _ done: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Replace your edited source?"
+        alert.informativeText = "You’ve changed this note’s source since it came from Wispr Flow. Update Source replaces it with Wispr Flow’s newer transcript."
+        alert.addButton(withTitle: "Cancel")  // The default button, so Return never replaces edits.
+        alert.addButton(withTitle: "Update Source").keyEquivalent = ""
+        alert.buttons[0].keyEquivalent = "\r"
+        alert.beginSheetModal(for: window) { done($0 == .alertSecondButtonReturn) }
+    }
+
+    func updateSourceFromMeeting(replacingEdits: Bool) {
+        guard let id = currentNoteID, canSwitchNotes, flushNote() else { return }
+        updateSourceButton.isEnabled = false
+        meetingImports.updateSource(id, replacingEdits: replacingEdits) { [weak self] error in
+            guard let self else { return }
+            if case LibraryError.sourceEditedSinceImport? = error {
+                self.confirmReplaceSource(self.window) { replace in
+                    if replace { self.updateSourceFromMeeting(replacingEdits: true) } else { self.refreshSourceUpdate() }
+                }
+                return
+            }
+            if let error { self.showError(error); self.refreshSourceUpdate(); return }
+            guard self.currentNoteID == id else { return }
+            self.loadOpenNote(state: .source)
+            self.library?.reload()
+            self.detail.stringValue = "Source updated from Wispr Flow. The summary wasn’t changed."
+        }
     }
 }

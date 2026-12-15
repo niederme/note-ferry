@@ -169,6 +169,8 @@ protocol MeetingSource: AnyObject {
     /// Reads a meeting in full, but only if it's still finished and its transcript is still the
     /// one `stamp` describes, before and after the read. Otherwise throws `.changed`.
     func meeting(_ id: String, stamp: String?) throws -> ImportedMeeting
+    /// Identifies the current version of a meeting's transcript file, or nil when there is none.
+    func stamp(_ id: String) -> String?
 }
 
 // MARK: Wispr Flow
@@ -489,6 +491,18 @@ struct MeetingQueueEntry: Codable, Equatable {
     /// Saves that failed in a row, and when to try again.
     var failures: Int?
     var retryAt: Date?
+    // Revisions after import (S42). `revisionKey` is the transcript file and meeting row as last
+    // imported or reviewed; a different key that holds for `settleTime` is read and compared.
+    var revisionKey: String?
+    var revisionSeenKey: String?
+    var revisionSeenAt: Date?
+    /// Fingerprints of a revised transcript waiting for Update Source.
+    var pendingTranscriptFingerprint: String?
+    var pendingSpeakerFingerprint: String?
+    /// The source and context as imported, to tell whether the person has edited them since.
+    var sourceFingerprint: String?
+    var contextFingerprint: String?
+    var hasPendingRevision: Bool { pendingTranscriptFingerprint != nil }
 }
 
 /// The queue, saved as a small JSON file so it survives quitting.
@@ -535,9 +549,12 @@ final class MeetingImporter {
     /// notes. Nil when the meeting's note was made before and deleted for good.
     let createNote: (ImportedMeeting) throws -> (id: UUID, isNew: Bool)?
     private(set) var lastError: [String: String] = [:]
+    /// Imported meetings that Wispr Flow revised on the last pass (S42), one entry per note.
+    private(set) var revised: [Imported] = []
     /// When the soonest meeting seen on the last pass is due another look: done settling, or
     /// ready to retry a save. Nil when none is.
     private(set) var nextCheck: Date?
+    static let revisionWindow: TimeInterval = 14 * 86400
     /// The longest source a note holds, as `LibraryStore.maxTextBytes`.
     static let maxSourceBytes = 400_000
 
@@ -555,13 +572,18 @@ final class MeetingImporter {
     func reconcile(now: Date = Date(), gate: SaveGate? = nil) -> [Imported] {
         var made: [Imported] = []
         nextCheck = nil
+        revised = []
         for source in sources {
             guard let since = settings.enabledSince(source.id) else { continue }
             guard source.isInstalled else { lastError[source.id] = nil; continue }
             var problem: String?
             do {
                 try source.checkFormat()
-                let candidates = try source.meetings(endedSince: since)
+                // Imported meetings are watched for revisions for two weeks, even from before a
+                // cutoff that moved; only meetings ending after the cutoff are imported.
+                let candidates = try source.meetings(endedSince: min(since, now.addingTimeInterval(-Self.revisionWindow))).filter {
+                    $0.endedAt >= since || queue[source.id, $0.id]?.state == .imported
+                }
                 // A waiting meeting no longer listed (its row gone, or no longer ended) starts over
                 // if it comes back, and isn't waited on meanwhile.
                 queue.dropWaiting(source: source.id, except: Set(candidates.map { MeetingQueue.key(source.id, $0.id) }))
@@ -574,9 +596,11 @@ final class MeetingImporter {
                     } catch {
                         problem = "Note Ferry couldn’t read a Wispr Flow transcript. It will try again."
                     }
-                    if let entry = queue[source.id, candidate.id], entry.state == .waiting, let seen = entry.stampSeenAt {
-                        let due = max(seen.addingTimeInterval(settleTime), entry.retryAt ?? .distantPast)
-                        nextCheck = min(nextCheck ?? due, due)
+                    if let entry = queue[source.id, candidate.id] {
+                        var due: Date?
+                        if entry.state == .waiting, let seen = entry.stampSeenAt { due = max(seen.addingTimeInterval(settleTime), entry.retryAt ?? .distantPast) }
+                        if entry.state == .imported, let seen = entry.revisionSeenAt { due = seen.addingTimeInterval(settleTime) }
+                        if let due { nextCheck = min(nextCheck ?? due, due) }
                     }
                 }
             } catch {
@@ -594,6 +618,7 @@ final class MeetingImporter {
 
     private func step(_ source: MeetingSource, _ candidate: MeetingCandidate, now: Date, gate: SaveGate?) throws -> Imported? {
         var entry = queue[source.id, candidate.id] ?? MeetingQueueEntry(state: .waiting, endedAt: candidate.endedAt)
+        if entry.state == .imported { try watchRevision(source, candidate, &entry, now: now); return nil }
         guard entry.state == .waiting else { return nil }
         if candidate.isDeleted { queue[source.id, candidate.id] = nil; return nil }
         entry.endedAt = candidate.endedAt
@@ -633,6 +658,9 @@ final class MeetingImporter {
             if let gate { guard try gate(save) else { return nil } } else { try save() }
             entry.state = .imported; entry.noteID = note?.id; entry.detail = nil; entry.failures = nil; entry.retryAt = nil
             entry.transcriptFingerprint = meeting.transcriptFingerprint; entry.speakerFingerprint = meeting.speakerFingerprint
+            entry.revisionKey = Self.revisionKey(candidate)
+            entry.sourceFingerprint = ImportedMeeting.fingerprint([meeting.sourceText])
+            entry.contextFingerprint = ImportedMeeting.fingerprint([meeting.context])
             queue[source.id, candidate.id] = entry
             guard let note, note.isNew else { return nil }
             return Imported(noteID: note.id, title: meeting.title)
@@ -646,4 +674,64 @@ final class MeetingImporter {
             throw MeetingSourceError.unreadable("a note couldn’t be saved. Note Ferry will try again.")
         }
     }
+
+    // MARK: Revisions (S42)
+
+    /// The transcript file together with the meeting's row: a speaker renamed in Wispr Flow
+    /// changes the row, not the file.
+    static func revisionKey(_ candidate: MeetingCandidate) -> String {
+        "\(candidate.transcriptStamp ?? "")|\(candidate.modifiedAt?.timeIntervalSince1970 ?? 0)"
+    }
+
+    /// Watches an imported meeting for a revised transcript or new speaker names. A change has to
+    /// hold for `settleTime`, then the meeting is read and compared by fingerprint, so an edit
+    /// elsewhere in the row (Wispr Flow's own notes) doesn't count. Matched by meeting id only.
+    private func watchRevision(_ source: MeetingSource, _ candidate: MeetingCandidate, _ entry: inout MeetingQueueEntry, now: Date) throws {
+        defer { queue[source.id, candidate.id] = entry }
+        guard entry.noteID != nil, !candidate.isDeleted, candidate.waitingFor == nil else { entry.revisionSeenAt = nil; return }
+        let key = Self.revisionKey(candidate)
+        // Imported before revisions were watched: start from what's there now.
+        guard let known = entry.revisionKey else { entry.revisionKey = key; return }
+        guard key != known else { entry.revisionSeenKey = nil; entry.revisionSeenAt = nil; return }
+        guard entry.revisionSeenKey == key, let seen = entry.revisionSeenAt else {
+            entry.revisionSeenKey = key; entry.revisionSeenAt = now; return
+        }
+        guard now.timeIntervalSince(seen) >= settleTime else { return }
+        let meeting: ImportedMeeting
+        do { meeting = try source.meeting(candidate.id, stamp: candidate.transcriptStamp) }
+        catch MeetingSourceError.notFound { entry.revisionSeenAt = nil; return }
+        catch { entry.revisionSeenKey = nil; entry.revisionSeenAt = nil; throw error }
+        entry.revisionKey = key; entry.revisionSeenKey = nil; entry.revisionSeenAt = nil
+        let same = meeting.transcriptFingerprint == entry.transcriptFingerprint && meeting.speakerFingerprint == entry.speakerFingerprint
+        if same { entry.pendingTranscriptFingerprint = nil; entry.pendingSpeakerFingerprint = nil; return }
+        let wasPending = entry.pendingTranscriptFingerprint == meeting.transcriptFingerprint && entry.pendingSpeakerFingerprint == meeting.speakerFingerprint
+        entry.pendingTranscriptFingerprint = meeting.transcriptFingerprint; entry.pendingSpeakerFingerprint = meeting.speakerFingerprint
+        if !wasPending, let noteID = entry.noteID { revised.append(Imported(noteID: noteID, title: meeting.title)) }
+    }
+
+    /// The imported meeting behind a note, if Wispr Flow has revised it since.
+    func pendingRevision(noteID: UUID) -> (source: String, id: String)? {
+        for (key, entry) in queue.entries where entry.noteID == noteID && entry.hasPendingRevision {
+            guard let slash = key.firstIndex(of: "/") else { continue }
+            return (String(key[..<slash]), String(key[key.index(after: slash)...]))
+        }
+        return nil
+    }
+
+    /// Update Source: reads the revised meeting again and hands it to `apply`, which replaces the
+    /// note's source. The summary isn't touched. Afterwards the revision counts as seen.
+    func applyRevision(source sourceID: String, id: String, apply: (ImportedMeeting, _ entry: MeetingQueueEntry) throws -> Void) throws {
+        guard let source = sources.first(where: { $0.id == sourceID }), var entry = queue[sourceID, id], entry.hasPendingRevision else { return }
+        guard let stamp = source.stamp(id) else { throw MeetingSourceError.notFound }
+        let meeting = try source.meeting(id, stamp: stamp)
+        try apply(meeting, entry)
+        entry.transcriptStamp = stamp
+        entry.transcriptFingerprint = meeting.transcriptFingerprint; entry.speakerFingerprint = meeting.speakerFingerprint
+        entry.sourceFingerprint = ImportedMeeting.fingerprint([meeting.sourceText])
+        entry.contextFingerprint = ImportedMeeting.fingerprint([meeting.context])
+        entry.pendingTranscriptFingerprint = nil; entry.pendingSpeakerFingerprint = nil
+        queue[sourceID, id] = entry
+        try? queue.save()
+    }
+
 }

@@ -1134,6 +1134,14 @@ verify(app.showingQuestions && app.contextPane.answers.fields.count == 1, "An im
 let importedRows = app.inspectorGroups().flatMap(\.1)
 verify(importedRows.contains { $0 == ("From", "Wispr Flow") } && importedRows.contains { $0.0 == "Date" && $0.1.contains("from Wispr Flow") },
        "Details don't say the note came from Wispr Flow")
+// S42: a revised meeting shows Update Source with a notice; other notes don't.
+app.noteHasRevision = { $0 == imported.note.id }
+app.library!.open(firstID)
+verify(app.updateSourceButton.isHidden, "Update Source showed on a note Wispr Flow didn't revise")
+app.library!.open(imported.note.id)
+verify(!app.updateSourceButton.isHidden && app.updateSourceButton.isEnabled && app.detail.stringValue.contains("newer transcript"),
+       "A revised meeting didn't offer Update Source")
+app.noteHasRevision = { _ in false }
 app.library!.open(firstID)
 // And an answer changed in Context on a note with no summary yet.
 let answerRunID = try store.createNote().id

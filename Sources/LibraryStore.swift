@@ -114,6 +114,8 @@ enum LibraryError: LocalizedError, Equatable {
     case tooLarge
     /// A meeting imported before whose note was deleted for good.
     case importedBefore
+    /// Update Source would replace a source the person edited: confirm first.
+    case sourceEditedSinceImport
     case sourceChangedSinceSummary
 
     var errorDescription: String? {
@@ -126,6 +128,7 @@ enum LibraryError: LocalizedError, Equatable {
         case .nothingToFormat: return "There’s no source to format."
         case .tooLarge: return "This text is larger than 400 KB. Nothing was saved."
         case .importedBefore: return "This meeting was imported before and its note was deleted."
+        case .sourceEditedSinceImport: return "You’ve edited this note’s source since it was imported."
         case .sourceChangedSinceSummary: return "The source changed after that summary, so it can’t be undone. Nothing was changed."
         }
     }
@@ -1026,5 +1029,17 @@ extension LibraryStore {
         } catch LibraryError.importedBefore {
             return nil
         }
+    }
+
+    /// Update Source (S42): the revised meeting replaces the note's source. Its context too,
+    /// unless the person edited that. The summary isn't touched. Throws
+    /// `sourceEditedSinceImport` when the source was edited, unless `replacingEdits`.
+    func updateSource(_ noteID: UUID, from meeting: ImportedMeeting, imported entry: MeetingQueueEntry, replacingEdits: Bool) throws {
+        let note = try self.note(noteID)
+        if !replacingEdits, let current = try source(for: noteID)?.text, ImportedMeeting.fingerprint([current]) != entry.sourceFingerprint {
+            throw LibraryError.sourceEditedSinceImport
+        }
+        let keepContext = ImportedMeeting.fingerprint([note.contextText]) != entry.contextFingerprint
+        try saveSource(noteID, text: meeting.sourceText, context: keepContext ? note.contextText : meeting.context)
     }
 }

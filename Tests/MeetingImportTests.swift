@@ -260,6 +260,44 @@ extension CoreTests {
         settings.moveCutoff(WisprFlowSource.sourceID, to: since)
         check(settings.enabledSince(WisprFlowSource.sourceID) == offAt.addingTimeInterval(1200), "The cutoff moved back")
 
+        // S42: a revised transcript is noticed by meeting id, after it settles, and Update Source
+        // replaces the source without touching the summary.
+        let watched = try XCTUnwrapNote(store, [], meeting: "ready", all: true)
+        try store.saveBody(watched.id, markdown: "# Summary\n\nShip in March.")
+        let rev = offAt.addingTimeInterval(2000)
+        try wispr.exec("UPDATE Meetings SET title = 'Renamed sync', modifiedAt = '2026-12-14 13:00:00.000 -05:00' WHERE id = 'ready';")
+        _ = forgetful.reconcile(now: rev)
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(30))
+        check(forgetful.revised.isEmpty && forgetful.pendingRevision(noteID: watched.id) == nil, "A title change alone counted as a revised transcript")
+        let renamed = assignments.replacingOccurrences(of: #""3":{"user":null,"llm":null}"#, with: #""3":{"user":{"name":"Priya Raman"}}"#)
+        try wispr.exec("UPDATE Meetings SET speakerAssignments = \(FakeWispr.quote(renamed)), modifiedAt = '2026-12-14 13:05:00.000 -05:00' WHERE id = 'ready';")
+        try wispr.add("ready-twin", title: "Harbor sync", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour, lines: talk)
+        check(forgetful.reconcile(now: rev.addingTimeInterval(60)).isEmpty && forgetful.revised.isEmpty, "A revision was noticed before it settled")
+        check(forgetful.reconcile(now: rev.addingTimeInterval(65)).isEmpty && forgetful.revised.isEmpty, "A revision was noticed before it settled")
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(90))
+        check(forgetful.revised.map(\.noteID) == [watched.id] && forgetful.pendingRevision(noteID: watched.id)?.id == "ready",
+              "A renamed speaker in Wispr Flow wasn't noticed for its note")
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(120))
+        check(forgetful.revised.isEmpty, "The same revision was announced twice")
+        // An edited source isn't replaced without asking; a context the person changed is kept.
+        let importedText = try store.source(for: watched.id)?.text ?? ""
+        try store.saveSource(watched.id, text: importedText + " My note.", context: "My context.")
+        rejects({ try forgetful.applyRevision(source: WisprFlowSource.sourceID, id: "ready") { meeting, entry in
+            try store.updateSource(watched.id, from: meeting, imported: entry, replacingEdits: false)
+        } }, "Update Source replaced an edited source without asking")
+        check(forgetful.pendingRevision(noteID: watched.id) != nil, "A refused update cleared the revision")
+        try forgetful.applyRevision(source: WisprFlowSource.sourceID, id: "ready") { meeting, entry in
+            try store.updateSource(watched.id, from: meeting, imported: entry, replacingEdits: true)
+        }
+        check(try store.note(watched.id).contextText == "My context.", "Update Source replaced context the person wrote")
+        let updated = try store.note(watched.id)
+        let updatedSource = try store.source(for: watched.id)?.text ?? ""
+        check(updatedSource.contains("Priya Raman: I'll draft the invite.") && updated.bodyMarkdown.contains("Ship in March."),
+              "Update Source didn't bring in the new names, or changed the summary")
+        check(forgetful.pendingRevision(noteID: watched.id) == nil, "The revision still showed after Update Source")
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(150))
+        check(forgetful.revised.isEmpty && forgetful.pendingRevision(noteID: watched.id) == nil, "An applied revision came back")
+
         // A changed format stops imports with a clear error, rather than guessing.
         try wispr.exec("ALTER TABLE Meetings RENAME COLUMN finalized TO isFinal;")
         settings.setEnabled(WisprFlowSource.sourceID, true, now: since)

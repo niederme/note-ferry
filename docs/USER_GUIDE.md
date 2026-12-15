@@ -98,6 +98,7 @@ With **Keep note history** on, turn on **Wispr Flow** under **Settings → Meeti
 - A notification says when a meeting is ready to summarize. Turn off **Show meeting titles in notifications** to leave the title out. Notifications never include the transcript or names.
 - Nothing goes to a summarizer until you choose **Summarize**. The same meeting never becomes two notes, even after quitting or turning the switch off and on, and a meeting whose note you delete for good isn't imported again.
 - While **Keep note history** is off, meetings aren't imported, and meetings that end then aren't brought in later. A meeting that's too long for a note is listed under the switch instead.
+- If Wispr Flow later revises a meeting's transcript or speaker names (within two weeks), the note says so and offers **Update Source**. It's matched by Wispr Flow's meeting id, never the title. Updating replaces the source, and the context unless you edited it; the summary stays as it is until you choose **Summarize Again**. If you edited the source, Note Ferry asks before replacing it.
 - Note Ferry checks when it opens, when the Mac wakes, shortly after Wispr Flow writes a transcript, and once a minute. While Note Ferry is quit nothing is imported; it catches up next time it opens.
 
 ## Working with summaries
