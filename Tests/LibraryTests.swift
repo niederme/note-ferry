@@ -5,6 +5,7 @@ import CoreData
 extension CoreTests {
     static func libraryTests(root: URL) throws {
         try testLibraryModelFollowsCloudKitRules()
+        try testVersionOneLibraryUpgrades()
         try testLibraryRevisionsAndPersistence()
         try testLibrarySummaryBaselineUndoAndRevert()
         try testLibrarySourcesStayInDeviceStore()
@@ -19,6 +20,32 @@ extension CoreTests {
     static func temporaryLibrary() throws -> (LibraryStore, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("note-ferry-library-\(UUID().uuidString)", isDirectory: true)
         return (try LibraryStore(directory: directory), directory)
+    }
+
+    /// A library made by the 3.0 build before import receipts (model version 1, made by 2a7a92e)
+    /// opens with this build, keeping its note and source, and can take receipts afterwards.
+    static func testVersionOneLibraryUpgrades() throws {
+        let fixture = URL(fileURLWithPath: "Tests/Fixtures/library-v1", isDirectory: true)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("note-ferry-v1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.copyItem(at: fixture, to: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let device = try NSPersistentStoreCoordinator.metadataForPersistentStore(ofType: NSSQLiteStoreType, at: directory.appendingPathComponent("Device.sqlite"), options: nil)
+        check(LibraryModel.make(version: 1).isConfiguration(withName: LibraryModel.deviceConfiguration, compatibleWithStoreMetadata: device),
+              "The version 1 model doesn't match a library the version 1 build made")
+        check(!LibraryModel.shared.isConfiguration(withName: LibraryModel.deviceConfiguration, compatibleWithStoreMetadata: device),
+              "The fixture is already the current model, so this doesn't test an upgrade")
+        let noteID = UUID(uuidString: "800ACDE2-0C75-4ECE-959D-7AAD59F5B295")!
+        do {
+            let store = try LibraryStore(directory: directory)
+            check(try store.source(for: noteID)?.text == "Maya: Welcome to the v1 library." && store.note(noteID).contextText == "Made by 2a7a92e.",
+                  "The version 1 library lost its note or source when upgraded")
+            _ = try store.importMeeting(source: "wispr-flow", id: "after-upgrade", text: "Leo: Hi.", context: "", date: Date(), dateSource: "Wispr Flow", questions: [], provider: .claude)
+        }
+        let reopened = try LibraryStore(directory: directory)
+        check(try reopened.notes(in: .all).contains { $0.importID == "after-upgrade" } && reopened.source(for: noteID) != nil,
+              "The upgraded library didn't reopen with its notes")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix("Migrating-") }
+        check(leftovers.isEmpty, "The upgrade left a temporary copy behind: \(leftovers)")
     }
 
     static func testLibraryModelFollowsCloudKitRules() throws {

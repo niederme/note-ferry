@@ -181,6 +181,8 @@ final class LibraryStore {
     }
 
     /// Opens or creates the library in `directory`. Pass nil for an in-memory library (tests, history off).
+    /// An older library is upgraded by Core Data's lightweight migration, from the copy of its
+    /// model that Core Data keeps in each store (tested with a version 1 library).
     init(directory: URL?) throws {
         self.directory = directory
         container = NSPersistentContainer(name: "NoteFerryLibrary", managedObjectModel: LibraryModel.shared)

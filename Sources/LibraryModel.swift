@@ -34,7 +34,8 @@ enum LibraryModel {
 
     static let shared: NSManagedObjectModel = make()
 
-    static func make() -> NSManagedObjectModel {
+    /// The model as it was at `version`, to check that a test library really is that version.
+    static func make(version: Int = LibraryModel.version) -> NSManagedObjectModel {
         func attribute(_ name: String, _ type: NSAttributeType, default value: Any? = nil) -> NSAttributeDescription {
             let description = NSAttributeDescription()
             description.name = name
@@ -148,9 +149,10 @@ enum LibraryModel {
                inverse: "note", inverseToMany: false, inverseDeleteRule: .nullifyDeleteRule)
 
         let model = NSManagedObjectModel()
-        model.entities = [note, folder, export, source, link, receipt]
+        let device = version >= 2 ? [source, link, receipt] : [source, link]
+        model.entities = [note, folder, export] + device
         model.setEntities([note, folder, export], forConfigurationName: libraryConfiguration)
-        model.setEntities([source, link, receipt], forConfigurationName: deviceConfiguration)
+        model.setEntities(device, forConfigurationName: deviceConfiguration)
         model.versionIdentifiers = ["\(version)"]
         return model
     }

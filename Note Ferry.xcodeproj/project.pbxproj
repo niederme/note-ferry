@@ -117,6 +117,7 @@
 		80FAD5160AA085864B941310 /* Icon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Icon.swift; sourceTree = "<group>"; };
 		84717DDB4D9E677597E3394E /* example-summary.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "example-summary.json"; sourceTree = "<group>"; };
 		86A1A012A1D5201C187C790D /* LibraryToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryToolbar.swift; sourceTree = "<group>"; };
+		89CE096361F420DC6F4331E1 /* Device.sqlite */ = {isa = PBXFileReference; lastKnownFileType = file; path = Device.sqlite; sourceTree = "<group>"; };
 		8C3878468D7D31E3B5C4BC3C /* build.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = build.sh; sourceTree = "<group>"; };
 		944B2BB2048A66AAF4191E55 /* 2.1-hero-source.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "2.1-hero-source.png"; sourceTree = "<group>"; };
 		960B36E3D3F71A4977C3C489 /* InterviewUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterviewUITests.swift; sourceTree = "<group>"; };
@@ -134,6 +135,7 @@
 		B1BD9684F06E243508BFDF32 /* Makefile */ = {isa = PBXFileReference; path = Makefile; sourceTree = "<group>"; };
 		B360DFD0944443B0BFF76F4A /* app-icon.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "app-icon.png"; sourceTree = "<group>"; };
 		B3B590F4E3E16DAF52160E3B /* LibraryUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryUITests.swift; sourceTree = "<group>"; };
+		B537433FBF3C6CE43CE7BA40 /* Library.sqlite */ = {isa = PBXFileReference; lastKnownFileType = file; path = Library.sqlite; sourceTree = "<group>"; };
 		B71B5DB84DE7FAB0ABF49FBE /* Sparkle.LICENSE */ = {isa = PBXFileReference; path = Sparkle.LICENSE; sourceTree = "<group>"; };
 		B8826CC7D0D07ECFD1839186 /* 2.1.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = 2.1.md; sourceTree = "<group>"; };
 		BA64E1F30D8474190647CD63 /* ChoiceCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChoiceCards.swift; sourceTree = "<group>"; };
@@ -183,6 +185,14 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		026C3CA017A14F2F83C9B6C7 /* Fixtures */ = {
+			isa = PBXGroup;
+			children = (
+				38423668DCECA3E1886E0D8B /* library-v1 */,
+			);
+			path = Fixtures;
+			sourceTree = "<group>";
+		};
 		0A1B11AE78E0305CDBD625F5 /* Helper */ = {
 			isa = PBXGroup;
 			children = (
@@ -242,6 +252,15 @@
 				EC351AD54010B93FA2E5B0A7 /* summary-preview.jpg */,
 			);
 			path = images;
+			sourceTree = "<group>";
+		};
+		38423668DCECA3E1886E0D8B /* library-v1 */ = {
+			isa = PBXGroup;
+			children = (
+				89CE096361F420DC6F4331E1 /* Device.sqlite */,
+				B537433FBF3C6CE43CE7BA40 /* Library.sqlite */,
+			);
+			path = "library-v1";
 			sourceTree = "<group>";
 		};
 		503D6940F44C6B2855BA9E7F /* Resources */ = {
@@ -367,6 +386,7 @@
 				46EBC038426DDF7E12923CA7 /* markdown-patterns.md */,
 				A5121729C859726F0B177932 /* MeetingImportTests.swift */,
 				9F4B9ABA2C5AF54894A10888 /* mock-codex.sh */,
+				026C3CA017A14F2F83C9B6C7 /* Fixtures */,
 			);
 			path = Tests;
 			sourceTree = "<group>";

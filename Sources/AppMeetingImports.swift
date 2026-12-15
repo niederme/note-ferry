@@ -42,13 +42,14 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
     func update(store: LibraryStore?) {
         guard let store else {
             // History is off: meetings that end meanwhile are never imported, even once it's back.
-            if importer != nil || settings.isEnabled(WisprFlowSource.sourceID) {
-                settings.moveCutoff(WisprFlowSource.sourceID, to: Date())
+            if settings.isEnabled(WisprFlowSource.sourceID) {
+                settings.pause(WisprFlowSource.sourceID)
                 dropWaiting(source: WisprFlowSource.sourceID)
             }
             stop(); return
         }
         guard settings.isEnabled(WisprFlowSource.sourceID), let queueURL = Self.queueURL else { stop(); return }
+        settings.resume(WisprFlowSource.sourceID)
         if importer == nil {
             let provider = self.provider
             importer = MeetingImporter(sources: [wispr], settings: settings, queue: MeetingQueue(url: queueURL)) { meeting in
@@ -126,12 +127,8 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
                 return true
             }
             guard current else { return }
-            // The transcript must settle first, so look again once it has had time to.
-            let now = Date()
-            let next = importer.queue.entries.values.compactMap { entry -> TimeInterval? in
-                guard entry.state == .waiting, let seen = entry.stampSeenAt else { return nil }
-                return max(seen.addingTimeInterval(importer.settleTime), entry.retryAt ?? .distantPast).timeIntervalSince(now)
-            }.min()
+            // A meeting seen this pass is settling: look again once it has had time to.
+            let next = importer.nextCheck?.timeIntervalSinceNow
             DispatchQueue.main.async {
                 guard self.lifetime.withLock({ self.generation == started }) else { return }
                 if let next, next < 60 { self.checkAfter(max(1, next + 1)) }

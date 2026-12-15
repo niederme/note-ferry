@@ -233,11 +233,32 @@ extension CoreTests {
         let retryNotes = try store.notes(in: .all).filter { $0.importID == "retry" }
         check(backAgain.isEmpty && retryNotes.isEmpty, "A meeting deleted for good was imported again")
 
-        // History off moves the cutoff, so meetings from while it was off never arrive.
-        settings.moveCutoff(WisprFlowSource.sourceID, to: since.addingTimeInterval(86400))
-        check(settings.enabledSince(WisprFlowSource.sourceID) == since.addingTimeInterval(86400), "The cutoff didn't move")
+        // A settling meeting that drops out of the listing isn't waited on.
+        try wispr.add("vanishing", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + 2 * hour, lines: talk)
+        _ = forgetful.reconcile(now: start.addingTimeInterval(950))
+        check(forgetful.nextCheck == start.addingTimeInterval(970), "A settling meeting didn't ask for a follow-up when it settles")
+        try wispr.exec("DELETE FROM Meetings WHERE id = 'vanishing';")
+        _ = forgetful.reconcile(now: start.addingTimeInterval(1000))
+        check(forgetful.queue[WisprFlowSource.sourceID, "vanishing"] == nil && forgetful.nextCheck == nil,
+              "A meeting no longer listed kept asking for follow-ups")
+
+        // History off, a meeting ends, history on: that meeting never arrives, even after a relaunch.
+        let offAt = since.addingTimeInterval(3 * 3600)
+        settings.pause(WisprFlowSource.sourceID, at: offAt)
+        let relaunched = MeetingSourceSettings(defaults: defaults)
+        check(relaunched.pausedSince(WisprFlowSource.sourceID) == offAt, "History being off wasn't remembered")
+        try wispr.add("while-off", created: "2026-12-14 12:05:00.000 -05:00", endedMs: Int64(offAt.timeIntervalSince1970 * 1000) + 600_000, lines: talk)
+        relaunched.resume(WisprFlowSource.sourceID, at: offAt.addingTimeInterval(1200))
+        check(relaunched.pausedSince(WisprFlowSource.sourceID) == nil, "History coming back didn't end the pause")
+        _ = forgetful.reconcile(now: offAt.addingTimeInterval(1200))
+        let afterGap = forgetful.reconcile(now: offAt.addingTimeInterval(1300))
+        let gapNotes = try store.notes(in: .all).filter { $0.importID == "while-off" }
+        check(afterGap.isEmpty && gapNotes.isEmpty, "A meeting that ended while history was off was imported")
+        try wispr.add("after-on", created: "2026-12-14 12:30:00.000 -05:00", endedMs: Int64(offAt.timeIntervalSince1970 * 1000) + 1_800_000, lines: talk)
+        _ = forgetful.reconcile(now: offAt.addingTimeInterval(1900))
+        check(forgetful.reconcile(now: offAt.addingTimeInterval(1930)).count == 1, "A meeting after history came back wasn't imported")
         settings.moveCutoff(WisprFlowSource.sourceID, to: since)
-        check(settings.enabledSince(WisprFlowSource.sourceID) == since.addingTimeInterval(86400), "The cutoff moved back")
+        check(settings.enabledSince(WisprFlowSource.sourceID) == offAt.addingTimeInterval(1200), "The cutoff moved back")
 
         // A changed format stops imports with a clear error, rather than guessing.
         try wispr.exec("ALTER TABLE Meetings RENAME COLUMN finalized TO isFinal;")

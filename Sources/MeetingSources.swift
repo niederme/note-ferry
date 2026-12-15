@@ -440,6 +440,21 @@ final class MeetingSourceSettings {
     func enabledSince(_ source: String) -> Date? { defaults.object(forKey: "meetingSource.\(source).enabledSince") as? Date }
     func setEnabled(_ source: String, _ on: Bool, now: Date = Date()) {
         defaults.set(on ? (enabledSince(source) ?? now) : nil, forKey: "meetingSource.\(source).enabledSince")
+        if !on { defaults.removeObject(forKey: "meetingSource.\(source).pausedSince") }
+    }
+
+    /// Note history went off with the source on. Saved, so it holds across a relaunch.
+    func pause(_ source: String, at date: Date = Date()) {
+        guard isEnabled(source), pausedSince(source) == nil else { return }
+        defaults.set(date, forKey: "meetingSource.\(source).pausedSince")
+    }
+    func pausedSince(_ source: String) -> Date? { defaults.object(forKey: "meetingSource.\(source).pausedSince") as? Date }
+    /// Note history is back: only meetings that end from now on are imported, never ones that
+    /// ended while it was off.
+    func resume(_ source: String, at date: Date = Date()) {
+        guard pausedSince(source) != nil else { return }
+        moveCutoff(source, to: date)
+        defaults.removeObject(forKey: "meetingSource.\(source).pausedSince")
     }
     func isEnabled(_ source: String) -> Bool { enabledSince(source) != nil }
     /// Imports were paused (note history turned off): meetings that end before `date` are never
@@ -494,8 +509,8 @@ final class MeetingQueue {
 
     /// Drops a source's meetings still waiting, when it's turned off. Imported ones stay known,
     /// so turning it on again never imports them twice.
-    func dropWaiting(source: String) {
-        entries = entries.filter { !($0.key.hasPrefix(source + "/") && $0.value.state == .waiting) }
+    func dropWaiting(source: String, except kept: Set<String> = []) {
+        entries = entries.filter { !($0.key.hasPrefix(source + "/") && $0.value.state == .waiting && !kept.contains($0.key)) }
     }
 
     func save() throws {
@@ -520,6 +535,9 @@ final class MeetingImporter {
     /// notes. Nil when the meeting's note was made before and deleted for good.
     let createNote: (ImportedMeeting) throws -> (id: UUID, isNew: Bool)?
     private(set) var lastError: [String: String] = [:]
+    /// When the soonest meeting seen on the last pass is due another look: done settling, or
+    /// ready to retry a save. Nil when none is.
+    private(set) var nextCheck: Date?
     /// The longest source a note holds, as `LibraryStore.maxTextBytes`.
     static let maxSourceBytes = 400_000
 
@@ -536,13 +554,18 @@ final class MeetingImporter {
     @discardableResult
     func reconcile(now: Date = Date(), gate: SaveGate? = nil) -> [Imported] {
         var made: [Imported] = []
+        nextCheck = nil
         for source in sources {
             guard let since = settings.enabledSince(source.id) else { continue }
             guard source.isInstalled else { lastError[source.id] = nil; continue }
             var problem: String?
             do {
                 try source.checkFormat()
-                for candidate in try source.meetings(endedSince: since) {
+                let candidates = try source.meetings(endedSince: since)
+                // A waiting meeting no longer listed (its row gone, or no longer ended) starts over
+                // if it comes back, and isn't waited on meanwhile.
+                queue.dropWaiting(source: source.id, except: Set(candidates.map { MeetingQueue.key(source.id, $0.id) }))
+                for candidate in candidates {
                     // One meeting's problem never holds up the others.
                     do { if let note = try step(source, candidate, now: now, gate: gate) { made.append(note) } }
                     catch let error as MeetingSourceError where error != .notFound {
@@ -550,6 +573,10 @@ final class MeetingImporter {
                         problem = error.localizedDescription
                     } catch {
                         problem = "Note Ferry couldn’t read a Wispr Flow transcript. It will try again."
+                    }
+                    if let entry = queue[source.id, candidate.id], entry.state == .waiting, let seen = entry.stampSeenAt {
+                        let due = max(seen.addingTimeInterval(settleTime), entry.retryAt ?? .distantPast)
+                        nextCheck = min(nextCheck ?? due, due)
                     }
                 }
             } catch {
