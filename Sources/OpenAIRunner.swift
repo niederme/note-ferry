@@ -282,11 +282,20 @@ final class OpenAIKeyVerifier {
             ping.httpMethod = "POST"
             ping.setValue("application/json", forHTTPHeaderField: "Content-Type")
             ping.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+            // No reasoning and room to answer: max_output_tokens counts reasoning tokens too, and a
+            // reply cut off before the word isn't proof the key can summarize.
             ping.httpBody = try? JSONSerialization.data(withJSONObject: [
-                "model": OpenAIRunner.modelID, "input": "Reply with the single word OK.", "store": false, "max_output_tokens": 16] as [String: Any])
+                "model": OpenAIRunner.modelID, "input": "Reply with the single word OK.", "store": false,
+                "max_output_tokens": 64, "reasoning": ["effort": "none"]] as [String: Any])
             self.session.dataTask(with: ping) { data, response, error in
                 guard error == nil, let http = response as? HTTPURLResponse else { completion(.failure(unreachable)); return }
-                if http.statusCode == 200 { completion(.success(())); return }
+                if http.statusCode == 200 {
+                    switch OpenAIResponse.text(data ?? Data()) {
+                    case .success: completion(.success(()))
+                    case .failure(let failure): completion(.failure(AppError.message("OpenAI accepted the key but didn’t finish a test reply. " + failure.message)))
+                    }
+                    return
+                }
                 completion(.failure(AppError.message(OpenAIClassifier.classify(status: http.statusCode, body: data ?? Data()).message)))
             }.resume()
         }.resume()

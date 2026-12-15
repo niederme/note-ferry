@@ -18,13 +18,24 @@ final class DesignOpenAICredentials: OpenAICredentialStore {
 final class DesignVerificationProtocol: URLProtocol {
     static var statusCode = 503
     static var requests = 0
+    /// While set, requests wait in `held` until `release()`, like a slow network.
+    static var hold = false
+    static var held: [DesignVerificationProtocol] = []
+    static func release() { let waiting = held; held = []; waiting.forEach { $0.respond() } }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.requests += 1
+        if Self.hold { Self.held.append(self) } else { respond() }
+    }
+    func respond() {
         let response = HTTPURLResponse(url: request.url!, statusCode: Self.statusCode, httpVersion: nil, headerFields: nil)!
+        // OpenAI's test reply is a completed response with the word.
+        let body = request.url!.path.hasSuffix("/responses") && Self.statusCode == 200
+            ? #"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}"#
+            : "{}"
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
@@ -185,7 +196,28 @@ button("Connect", in: setup).performClick(nil)
 waitForDesignState { button("Get Started", in: setup).isEnabled }
 verify(openAICredentials.value == longKey && secure.stringValue.isEmpty, "The OpenAI key wasn't saved whole, or stayed in the field")
 verify(DesignVerificationProtocol.requests == 2 && testCredentials.value == "synthetic-test-key", "Connecting OpenAI didn't check models and the model, or touched the Claude key")
+// A rejected replacement keeps the working key (PR 53 review).
+DesignVerificationProtocol.statusCode = 401
+secure.stringValue = "sk-proj-revoked" + String(repeating: "Zz9", count: 20)
+button("Update connection", in: setup).performClick(nil)
+waitForDesignState { !settingsController.checkingKey }
+verify(openAICredentials.value == longKey && button("Get Started", in: setup).isEnabled, "A rejected replacement key replaced the working one")
+DesignVerificationProtocol.statusCode = 200
 button("Remove key", in: setup).performClick(nil)
 verify(openAICredentials.value == nil && testCredentials.value == "synthetic-test-key", "Removing the OpenAI key removed the wrong key")
+// Removing a key while its check is under way leaves nothing checking, even when the reply comes late.
+DesignVerificationProtocol.hold = true
+secure.stringValue = longKey
+button("Connect", in: setup).performClick(nil)
+waitForDesignState { !DesignVerificationProtocol.held.isEmpty }
+verify(settingsController.checkingKey, "Connect didn't start checking")
+button("Remove key", in: setup).performClick(nil)
+verify(!settingsController.checkingKey && openAICredentials.value == nil, "Removing a key mid-check left setup checking")
+DesignVerificationProtocol.hold = false
+DesignVerificationProtocol.release()
+RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+let lateFeedback = descendants(setup.contentView!).compactMap { $0 as? NSTextField }.filter(visible).map(\.stringValue)
+verify(!settingsController.checkingKey && lateFeedback.contains("OpenAI API key removed from Keychain.") && !lateFeedback.contains("Connected."),
+       "A late reply for a removed key changed Settings")
 setup.orderOut(nil)
 print("Passed \(designChecks) design UI checks. No network, Keychain writes, model requests, or general clipboard writes.")

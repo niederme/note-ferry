@@ -96,7 +96,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
     private var keyCheckGeneration = 0
     private var workspaceRequired = false
     private var pendingKeyForVerification: String?
-    private var checkingKey = false
+    private(set) var checkingKey = false
     private var connectionFailed = false
 
     func show(onboarding: Bool = false) {
@@ -567,12 +567,15 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         do {
             let entered = keyField.stringValue
             let key: String
+            // A replacement is only saved once OpenAI accepts it, so a bad paste can't lose a
+            // working key. A first key is saved before checking, so Retry can check it again.
+            var replacement: String?
             if entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 guard let saved = try openAICredentials.loadOpenAIAPIKey() else { throw AppError.message("Paste an OpenAI API key to continue.") }
                 key = saved
             } else {
                 key = try ProviderSettings.validatedOpenAIAPIKey(entered)
-                try openAICredentials.saveOpenAIAPIKey(key)
+                if try openAICredentials.hasOpenAIAPIKey() { replacement = key } else { try openAICredentials.saveOpenAIAPIKey(key) }
             }
             keyCheckGeneration += 1
             let generation = keyCheckGeneration
@@ -580,14 +583,23 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
             checkingKey = true; connectionFailed = false
             refresh()
             onChange?()
-            showFeedback((entered.isEmpty ? "" : "Saved in Keychain. ") + "Checking with OpenAI…")
+            showFeedback((entered.isEmpty || replacement != nil ? "" : "Saved in Keychain. ") + "Checking with OpenAI…")
             openAIVerifier.verify(key) { [weak self] result in
                 DispatchQueue.main.async {
                     guard let self, self.keyCheckGeneration == generation else { return }
                     self.checkingKey = false
                     switch result {
-                    case .success: self.refresh(); self.showFeedback("Connected.")
-                    case .failure(let error): self.connectionFailed = true; self.refresh(); self.showFeedback(error.localizedDescription, isError: true)
+                    case .success:
+                        if let replacement {
+                            do { try self.openAICredentials.saveOpenAIAPIKey(replacement) }
+                            catch { self.refresh(); self.showFeedback(error.localizedDescription, isError: true); return }
+                        }
+                        self.refresh(); self.showFeedback(replacement == nil ? "Connected." : "Saved in Keychain. Connected.")
+                    case .failure(let error):
+                        // A rejected replacement leaves the saved key, which still works, in place.
+                        if replacement == nil { self.connectionFailed = true }
+                        self.refresh()
+                        self.showFeedback(error.localizedDescription + (replacement == nil ? "" : " Your saved key is unchanged."), isError: true)
                     }
                 }
             }
@@ -598,7 +610,8 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         if chosenProvider == .openAI {
             do {
                 try openAICredentials.deleteOpenAIAPIKey()
-                keyCheckGeneration += 1
+                // A check still under way is for the key just removed: drop it and its spinner state.
+                keyCheckGeneration += 1; checkingKey = false
                 clearKeyFields(); connectionFailed = false
                 showFeedback("OpenAI API key removed from Keychain.")
                 refresh()
@@ -608,7 +621,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         }
         do {
             try credentials.deleteClaudeAPIKey()
-            keyCheckGeneration += 1
+            keyCheckGeneration += 1; checkingKey = false
             clearKeyFields()
             workspaceField.stringValue = ""
             pendingKeyForVerification = nil
@@ -651,7 +664,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        keyCheckGeneration += 1
+        keyCheckGeneration += 1; checkingKey = false
         clearKeyFields()
         pendingKeyForVerification = nil
     }

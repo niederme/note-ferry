@@ -559,6 +559,26 @@ final class MockClaudeURLProtocol: URLProtocol {
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { runningOpenAI.cancel() }
         do { _ = try runningOpenAI.run(transcript: validSource, resources: resources, apiKey: "sk-test-key"); fatalError("OpenAI cancellation was ignored") }
         catch is CancellationError { checks += 1 }
+        // Connect only succeeds on a completed test reply with text, asked for without reasoning (PR 53 review).
+        func verifyOpenAI(_ ping: String) -> Bool {
+            MockClaudeURLProtocol.status = 200
+            MockClaudeURLProtocol.responseProvider = { request in
+                request.url!.path.hasSuffix("/models") ? (200, Data(#"{"data":[]}"#.utf8)) : (200, Data(ping.utf8))
+            }
+            defer { MockClaudeURLProtocol.responseProvider = nil }
+            let done = DispatchSemaphore(value: 0)
+            var ok = false
+            OpenAIKeyVerifier(session: claudeSession).verify("sk-test-key") { if case .success = $0 { ok = true }; done.signal() }
+            _ = done.wait(timeout: .now() + 3)
+            return ok
+        }
+        check(verifyOpenAI(#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}"#), "A completed OpenAI test reply didn't connect")
+        let pingBody = try JSONSerialization.jsonObject(with: MockClaudeURLProtocol.observedBody) as? [String: Any]
+        check((pingBody?["reasoning"] as? [String: Any])?["effort"] as? String == "none" && (pingBody?["max_output_tokens"] as? Int ?? 0) >= 64,
+              "OpenAI's test reply can still spend its tokens reasoning")
+        check(!verifyOpenAI(#"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"reasoning"}]}"#), "An incomplete OpenAI test reply connected")
+        check(!verifyOpenAI(#"{"status":"failed","output":[]}"#), "A failed OpenAI test reply connected")
+        check(!verifyOpenAI(#"{"status":"completed","output":[{"type":"reasoning"}]}"#), "An empty OpenAI test reply connected")
         // Project keys are longer than the 128 characters the `security` tool keeps.
         let projectKey = "sk-proj-" + String(repeating: "aB3_x-", count: 26)
         check(try ProviderSettings.validatedOpenAIAPIKey(" \(projectKey)\n") == projectKey && projectKey.count > 160, "A long OpenAI project key was rejected or cut")
