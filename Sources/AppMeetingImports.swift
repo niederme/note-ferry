@@ -27,50 +27,54 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
     private let lifetime = NSLock()
     private var generation = 0
     private var problems: [String: String] = [:]
-    private var revisedNotes: Set<UUID> = []
+    /// Notes with a revision waiting, and the revision's token.
+    private var revisedNotes: [UUID: String] = [:]
     private var store: LibraryStore?
 
     /// Whether Wispr Flow has a newer transcript for this note than the one it has (S42).
-    func hasRevision(_ noteID: UUID) -> Bool { lifetime.withLock { revisedNotes.contains(noteID) } }
+    func hasRevision(_ noteID: UUID) -> Bool { lifetime.withLock { revisedNotes[noteID] != nil } }
 
-    /// The revision Update Source would apply to this note, to confirm against later.
-    func revisionToken(_ noteID: UUID) -> String? { work.sync { importer?.pendingToken(noteID: noteID) } }
+    /// The revision Update Source would apply to this note, to confirm against later. Read from
+    /// the published snapshot, so it never waits on a check in progress.
+    func revisionToken(_ noteID: UUID) -> String? { lifetime.withLock { revisedNotes[noteID] } }
 
     /// Update Source: replaces the note's source with Wispr Flow's revised transcript, found by
-    /// meeting id, if it's still the revision `token` names. Its context is updated too unless the
-    /// person edited it. The summary stays as it is, shown as made from an older source.
-    /// Runs on the main thread, waiting for any check in progress: the read takes milliseconds,
-    /// and meanwhile the note can't be edited, switched, summarized or have imports turned off.
-    func updateSource(_ noteID: UUID, token: String, replacingEdits: Bool) throws {
-        guard let importer, let store else { throw MeetingSourceError.changed }
+    /// meeting id, if it's still the revision `token` names and the note is still at `revision`.
+    /// Its context is updated too unless the person edited it. The summary stays as it is.
+    /// Runs on the import queue, so the window never waits on it; `completion` is on main.
+    func updateSource(_ noteID: UUID, token: String, revision: UUID?, replacingEdits: Bool, completion: @escaping (Error?) -> Void) {
+        guard let importer, let store else { completion(MeetingSourceError.changed); return }
         let started = lifetime.withLock { generation }
-        var failure: Error?
-        var changed: Set<UUID> = []
-        work.sync {
+        work.async { [weak self] in
+            guard let self else { return }
+            var failure: Error?
             do {
                 guard let (source, id) = importer.pendingRevision(noteID: noteID) else { throw MeetingSourceError.changed }
                 try importer.applyRevision(source: source, id: id, token: token) { meeting, entry in
                     try self.lifetime.withLock {
                         guard self.generation == started else { throw MeetingSourceError.changed }
-                        try store.updateSource(noteID, from: meeting, importedSource: entry.sourceFingerprint,
-                                               importedContext: entry.contextFingerprint, replacingEdits: replacingEdits)
+                        try store.updateSource(noteID, from: meeting, importedSource: entry.sourceFingerprint, importedContext: entry.contextFingerprint,
+                                               replacingEdits: replacingEdits, expectedRevision: revision)
                     }
                 }
             } catch { failure = error }
-            changed = publishRevisions(importer, generation: started)
+            let changed = self.publishRevisions(importer, generation: started)
+            DispatchQueue.main.async {
+                if !changed.isEmpty { self.onRevised?(changed) }
+                completion(failure)
+            }
         }
-        if !changed.isEmpty { onRevised?(changed) }
-        if let failure { throw failure }
     }
 
     /// Replaces the revised-notes snapshot, unless imports stopped since `generation`. Returns
     /// the notes whose notice should appear or go.
     private func publishRevisions(_ importer: MeetingImporter, generation started: Int) -> Set<UUID> {
-        let pending = Set(importer.queue.entries.values.filter(\.hasPendingRevision).compactMap(\.noteID))
+        var pending: [UUID: String] = [:]
+        for entry in importer.queue.entries.values { if let id = entry.noteID, let token = entry.pendingSourceFingerprint { pending[id] = token } }
         return lifetime.withLock {
             guard generation == started else { return [] }
             defer { revisedNotes = pending }
-            return revisedNotes.symmetricDifference(pending)
+            return Set(revisedNotes.keys).union(pending.keys).filter { revisedNotes[$0] != pending[$0] }
         }
     }
 
@@ -104,6 +108,10 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
             importer = MeetingImporter(sources: [wispr], settings: settings, queue: MeetingQueue(url: queueURL)) { meeting in
                 try store.importMeeting(meeting, provider: provider())
             }
+            importer?.noteContent = { id in
+                guard let note = try? store.note(id) else { return nil }
+                return ((try? store.source(for: id))??.text, note.contextText)
+            }
             timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.check() }
             wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.check()
@@ -123,7 +131,7 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
         wakeObserver = nil
         importer = nil
         store = nil
-        lifetime.withLock { generation += 1; problems = [:]; revisedNotes = [] }
+        lifetime.withLock { generation += 1; problems = [:]; revisedNotes = [:] }
     }
 
     /// A switch was turned off: forget its waiting meetings. Meetings already imported stay
@@ -260,10 +268,41 @@ extension AppDelegate {
     }
 
     @objc func updateSourceAction() {
-        guard let id = currentNoteID, canSwitchNotes, !isRunningSummary, flushNote(), let token = sourceRevisionToken(id) else {
-            refreshSourceUpdate(); return
+        guard sourceUpdateNoteID == nil, let id = currentNoteID, canSwitchNotes, !isRunningSummary, flushNote(),
+              let token = sourceRevisionToken(id) else { refreshSourceUpdate(); return }
+        updateSource(id, token: token, revision: openedNote?.revisionID, replacingEdits: false)
+    }
+
+    /// While the update runs the note can't be edited, switched or summarized, so it can't
+    /// overwrite anything typed meanwhile. The window stays responsive.
+    func updateSource(_ id: UUID, token: String, revision: UUID?, replacingEdits: Bool) {
+        beginSourceUpdate(id)
+        applySourceUpdate(id, token, revision, replacingEdits) { [weak self] error in
+            guard let self else { return }
+            self.endSourceUpdate()
+            switch error {
+            case LibraryError.sourceEditedSinceImport?:
+                self.confirmReplaceSource(self.window) { [weak self] replace in
+                    guard let self else { return }
+                    // Only for the note, revision and local version that asked, if none changed meanwhile.
+                    guard replace, self.currentNoteID == id, self.sourceUpdateNoteID == nil, self.canSwitchNotes, !self.isRunningSummary,
+                          self.flushNote(), self.sourceRevisionToken(id) == token, self.openedNote?.revisionID == revision else {
+                        self.refreshSourceUpdate(); return
+                    }
+                    self.updateSource(id, token: token, revision: revision, replacingEdits: true)
+                }
+            case MeetingSourceError.changed?, LibraryError.staleRevision?:
+                self.refreshSourceUpdate()
+                if self.currentNoteID == id { self.detail.stringValue = "This transcript or note changed. Nothing was replaced; Update Source comes back once Wispr Flow’s version settles." }
+            case let error?:
+                self.showError(error); self.refreshSourceUpdate()
+            case nil:
+                guard self.currentNoteID == id else { return }
+                self.loadOpenNote(state: .source)
+                self.library?.reload()
+                self.detail.stringValue = "Source updated from Wispr Flow. The summary wasn’t changed."
+            }
         }
-        updateSource(id, token: token, replacingEdits: false)
     }
 
     static func confirmReplaceSource(_ window: NSWindow, _ done: @escaping (Bool) -> Void) {
@@ -277,27 +316,17 @@ extension AppDelegate {
         alert.beginSheetModal(for: window) { done($0 == .alertSecondButtonReturn) }
     }
 
-    func updateSource(_ id: UUID, token: String, replacingEdits: Bool) {
-        do { try applySourceUpdate(id, token, replacingEdits) }
-        catch LibraryError.sourceEditedSinceImport {
-            confirmReplaceSource(window) { [weak self] replace in
-                guard let self else { return }
-                // Only for the note and revision that asked, and only if neither changed meanwhile.
-                guard replace, self.currentNoteID == id, self.canSwitchNotes, !self.isRunningSummary, self.flushNote(),
-                      self.sourceRevisionToken(id) == token else { self.refreshSourceUpdate(); return }
-                self.updateSource(id, token: token, replacingEdits: true)
-            }
-            return
-        } catch MeetingSourceError.changed {
-            refreshSourceUpdate()
-            detail.stringValue = "Wispr Flow changed this transcript again. Update Source comes back once it settles."
-            return
-        } catch {
-            showError(error); refreshSourceUpdate(); return
-        }
-        guard currentNoteID == id else { return }
-        loadOpenNote(state: .source)
-        library?.reload()
-        detail.stringValue = "Source updated from Wispr Flow. The summary wasn’t changed."
+    private func beginSourceUpdate(_ id: UUID) {
+        sourceUpdateNoteID = id
+        sourceUpdateEditable = (preview.isEditable, contextEditor.isEditable)
+        updateSourceButton.isEnabled = false
+        preview.isEditable = false
+        contextEditor.isEditable = false
+    }
+
+    private func endSourceUpdate() {
+        sourceUpdateNoteID = nil
+        if let (source, context) = sourceUpdateEditable { preview.isEditable = source; contextEditor.isEditable = context }
+        sourceUpdateEditable = nil
     }
 }

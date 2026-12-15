@@ -1141,35 +1141,43 @@ verify(app.updateSourceButton.isHidden, "Update Source showed on a note Wispr Fl
 app.library!.open(imported.note.id)
 verify(!app.updateSourceButton.isHidden && app.updateSourceButton.isEnabled && app.detail.stringValue.contains("newer transcript"),
        "A revised meeting didn't offer Update Source")
-// Update Source on an edited source asks first, bound to that note: switching notes before
-// answering cancels it, so another note is never replaced without its own question.
+// Update Source runs off the main thread: while it's out, the note can't be edited, switched or
+// summarized. On an edited source it asks first, bound to that note, revision and local version.
 let otherNoteID = try store.createNote().id
 try store.saveSource(otherNoteID, text: "Another note.", context: "")
-var updates: [(UUID, String, Bool)] = []
+var updates: [(id: UUID, token: String, revision: UUID?, replacing: Bool, done: (Error?) -> Void)] = []
 var askedToReplace: ((Bool) -> Void)?
 app.sourceRevisionToken = { $0 == imported.note.id ? "rev-1" : nil }
-app.applySourceUpdate = { id, token, replacing in
-    updates.append((id, token, replacing))
-    if !replacing { throw LibraryError.sourceEditedSinceImport }
-}
+app.applySourceUpdate = { id, token, revision, replacing, done in updates.append((id, token, revision, replacing, done)) }
 app.confirmReplaceSource = { _, done in askedToReplace = done }
+let localRevision = app.openedNote?.revisionID
 app.updateSourceAction()
-verify(updates.count == 1 && updates[0].0 == imported.note.id && !updates[0].2 && askedToReplace != nil, "An edited source wasn't asked about")
+verify(updates.count == 1 && updates[0].id == imported.note.id && updates[0].revision == localRevision && !updates[0].replacing,
+       "Update Source didn't start for the open note and its version")
+verify(!app.canSwitchNotes && !app.preview.isEditable && !app.contextEditor.isEditable, "The note could be edited or switched while its source was updating")
+app.library!.open(otherNoteID)
+app.updateSourceAction()
+verify(app.currentNoteID == imported.note.id && updates.count == 1, "A second update or a note switch got through mid-update")
+updates[0].done(LibraryError.sourceEditedSinceImport)
+verify(app.canSwitchNotes && askedToReplace != nil, "An edited source wasn't asked about, or the note stayed locked")
 app.library!.open(otherNoteID)
 askedToReplace?(true)
 verify(updates.count == 1 && app.currentNoteID == otherNoteID, "Answering after switching notes updated a note")
 app.library!.open(imported.note.id)
 askedToReplace = nil
 app.updateSourceAction()
+updates[1].done(LibraryError.sourceEditedSinceImport)
 app.sourceRevisionToken = { $0 == imported.note.id ? "rev-2" : nil }
 askedToReplace?(true)
 verify(updates.count == 2, "A revision that changed while asking was applied")
-app.sourceRevisionToken = { $0 == imported.note.id ? "rev-2" : nil }
 askedToReplace = nil
 app.updateSourceAction()
+updates[2].done(LibraryError.sourceEditedSinceImport)
 askedToReplace?(true)
-verify(updates.count == 4 && updates[3] == (imported.note.id, "rev-2", true) && app.detail.stringValue.contains("Source updated"),
-       "Confirming Update Source didn't replace the source")
+verify(updates.count == 4 && updates[3].token == "rev-2" && updates[3].replacing && updates[3].revision == app.openedNote?.revisionID,
+       "Confirming Update Source didn't replace the source for that version")
+updates[3].done(nil)
+verify(app.detail.stringValue.contains("Source updated") && app.canSwitchNotes, "A finished update didn't say so or unlock the note")
 app.confirmReplaceSource = AppDelegate.confirmReplaceSource
 app.noteHasRevision = { _ in false }
 app.library!.open(firstID)

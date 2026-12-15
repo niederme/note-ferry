@@ -153,9 +153,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     /// Whether Wispr Flow revised a note's meeting (S42). Replaced in UI tests.
     lazy var noteHasRevision: (UUID) -> Bool = { [meetingImports] in meetingImports.hasRevision($0) }
     lazy var sourceRevisionToken: (UUID) -> String? = { [meetingImports] in meetingImports.revisionToken($0) }
-    lazy var applySourceUpdate: (UUID, String, Bool) throws -> Void = { [meetingImports] in
-        try meetingImports.updateSource($0, token: $1, replacingEdits: $2)
+    lazy var applySourceUpdate: (UUID, String, UUID?, Bool, @escaping (Error?) -> Void) -> Void = { [meetingImports] in
+        meetingImports.updateSource($0, token: $1, revision: $2, replacingEdits: $3, completion: $4)
     }
+    /// The note whose source Update Source is replacing right now.
+    var sourceUpdateNoteID: UUID?
+    var sourceUpdateEditable: (Bool, Bool)?
     var makeLibraryStore: () throws -> LibraryStore = { try LibraryStore(directory: LibraryStore.defaultDirectory()) }
     var libraryExists: () -> Bool = {
         (try? LibraryStore.defaultDirectory()).map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Library.sqlite").path) } ?? false
@@ -936,7 +939,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     func processInput(_ action: Operation) {
         let choice = resumeChoice
         resumeChoice = nil
-        guard !showingQuestions, runner == nil, apiRunner == nil, localTask == nil, interview == nil, mode == .input, !viewingDeletedNote else { return }
+        guard !showingQuestions, runner == nil, apiRunner == nil, localTask == nil, interview == nil, mode == .input, !viewingDeletedNote,
+              sourceUpdateNoteID == nil else { return }
         operation = action
         let text = preview.string
         if action == .format {

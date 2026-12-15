@@ -16,7 +16,7 @@ extension AppDelegate {
     /// With notes kept, a running summary doesn't hold the window: it finishes for its own note
     /// while another one is open (S14). An interview still does, because it asks in a sheet.
     var canSwitchNotes: Bool {
-        guard interview == nil else { return false }
+        guard interview == nil, sourceUpdateNoteID == nil else { return false }
         return library != nil || (mode != .processing && !isRunningSummary)
     }
 

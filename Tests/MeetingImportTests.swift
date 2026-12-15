@@ -270,17 +270,23 @@ extension CoreTests {
             legacy.revisionKey = nil; legacy.sourceFingerprint = nil; legacy.contextFingerprint = nil
             forgetful.queue[WisprFlowSource.sourceID, "ready"] = legacy
         }
-        try wispr.exec("UPDATE Meetings SET title = 'Renamed sync', modifiedAt = '2026-12-14 13:00:00.000 -05:00' WHERE id = 'ready';")
+        forgetful.noteContent = { id in
+            guard let note = try? store.note(id) else { return nil }
+            return ((try? store.source(for: id))??.text, note.contextText)
+        }
+        // Before the first look: a new title, and a change only in who named a speaker. Neither
+        // changes what the note would get, so neither is offered.
+        let reorigined = assignments.replacingOccurrences(of: #""2":{"user":{"name":"Leo Park"},"llm":{"name":"Wrong Guess"}}"#, with: #""2":{"dom":{"name":"Leo Park"}}"#)
+        try wispr.exec("UPDATE Meetings SET title = 'Renamed sync', speakerAssignments = \(FakeWispr.quote(reorigined)), modifiedAt = '2026-12-14 13:00:00.000 -05:00' WHERE id = 'ready';")
         _ = forgetful.reconcile(now: rev)
         _ = forgetful.reconcile(now: rev.addingTimeInterval(30))
-        check(forgetful.revised.isEmpty && forgetful.pendingRevision(noteID: watched.id) == nil, "A title change alone counted as a revised transcript")
+        check(forgetful.revised.isEmpty && forgetful.pendingRevision(noteID: watched.id) == nil,
+              "A title change or a change in who named a speaker counted as a revised transcript")
         check(forgetful.queue[WisprFlowSource.sourceID, "ready"]?.sourceFingerprint != nil, "An S41 import didn't get a baseline on its first look")
-        // Who named a speaker, with the same name, isn't a revision: the note would get the same text.
-        let reorigined = assignments.replacingOccurrences(of: #""2":{"user":{"name":"Leo Park"},"llm":{"name":"Wrong Guess"}}"#, with: #""2":{"dom":{"name":"Leo Park"}}"#)
-        try wispr.exec("UPDATE Meetings SET speakerAssignments = \(FakeWispr.quote(reorigined)), modifiedAt = '2026-12-14 13:02:00.000 -05:00' WHERE id = 'ready';")
+        check(forgetful.queue[WisprFlowSource.sourceID, "ready"]?.contextFingerprint == nil,
+              "An S41 note's context was taken as imported though it no longer matches Wispr Flow's")
         _ = forgetful.reconcile(now: rev.addingTimeInterval(40))
         _ = forgetful.reconcile(now: rev.addingTimeInterval(70))
-        check(forgetful.pendingRevision(noteID: watched.id) == nil, "A change in who named a speaker counted as a revision")
         let renamed = assignments.replacingOccurrences(of: #""3":{"user":null,"llm":null}"#, with: #""3":{"user":{"name":"Priya Raman"}}"#)
         func setAssignments(_ value: String, _ modified: String) throws {
             try wispr.exec("UPDATE Meetings SET speakerAssignments = \(FakeWispr.quote(value)), modifiedAt = '\(modified)' WHERE id = 'ready';")
@@ -327,6 +333,15 @@ extension CoreTests {
         let importedText = try store.source(for: watched.id)?.text ?? ""
         try store.saveSource(watched.id, text: importedText + " My note.", context: "My context.")
         rejects({ try update(token, replacingEdits: false) }, "Update Source replaced an edited source without asking")
+        // The approval covers the note as it was when asked: a change since then isn't replaced.
+        let askedAt = try store.note(watched.id).revisionID
+        try store.saveContext(watched.id, "My context.")
+        try store.saveSource(watched.id, text: importedText + " My note, edited again.", context: "My context.")
+        rejects({ try forgetful.applyRevision(source: WisprFlowSource.sourceID, id: "ready", token: token) { meeting, entry in
+            try store.updateSource(watched.id, from: meeting, importedSource: entry.sourceFingerprint, importedContext: entry.contextFingerprint,
+                                   replacingEdits: true, expectedRevision: askedAt)
+        } }, "Update Source replaced a source changed after the person approved it")
+        check(try (store.source(for: watched.id)?.text ?? "").hasSuffix("edited again.") == true && true, "A newer edit was replaced")
         check(forgetful.pendingRevision(noteID: watched.id) != nil, "A refused update cleared the revision")
         try update(token, replacingEdits: true)
         let updated = try store.note(watched.id)

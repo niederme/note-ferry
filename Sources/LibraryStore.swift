@@ -348,12 +348,14 @@ final class LibraryStore {
     /// `replacingEdits`; an edited context is kept. The summary isn't touched.
     @discardableResult
     func updateSource(_ noteID: UUID, from meeting: ImportedMeeting, importedSource: String?, importedContext: String?,
-                      replacingEdits: Bool, now: Date = Date()) throws -> LibraryNote {
+                      replacingEdits: Bool, expectedRevision: UUID? = nil, now: Date = Date()) throws -> LibraryNote {
         guard meeting.sourceText.utf8.count <= Self.maxTextBytes, meeting.context.utf8.count <= Self.maxTextBytes else { throw LibraryError.tooLarge }
         return try write {
             let note = try self.fetchNote(noteID)
             guard note.value(forKey: "deletedAt") == nil, note.value(forKey: "importSource") as? String == meeting.source,
                   note.value(forKey: "importID") as? String == meeting.id else { throw LibraryError.noteNotFound }
+            // The note as it was when the person chose Update Source (and approved replacing it).
+            try self.check(note, expectedRevision)
             let current = try self.activeSourceObject(for: noteID)?.value(forKey: "sourceText") as? String
             if !replacingEdits, let current, ImportedMeeting.fingerprint([current]) != importedSource { throw LibraryError.sourceEditedSinceImport }
             let context = note.value(forKey: "contextText") as? String ?? ""

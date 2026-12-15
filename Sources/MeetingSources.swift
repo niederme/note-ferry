@@ -550,6 +550,8 @@ final class MeetingImporter {
     private(set) var lastError: [String: String] = [:]
     /// Imported meetings that Wispr Flow revised on the last pass (S42), one entry per note.
     private(set) var revised: [Imported] = []
+    /// A note's current source and context, for meetings imported before revisions were watched.
+    var noteContent: ((UUID) -> (source: String?, context: String)?)?
     /// When the soonest meeting seen on the last pass is due another look: done settling, or
     /// ready to retry a save. Nil when none is.
     private(set) var nextCheck: Date?
@@ -706,9 +708,14 @@ final class MeetingImporter {
         let same: Bool
         if let imported = entry.sourceFingerprint { same = incoming == imported }
         else {
-            // Imported before source fingerprints were kept: compare what was kept then.
-            same = meeting.transcriptFingerprint == entry.transcriptFingerprint && meeting.speakerFingerprint == entry.speakerFingerprint
-            if same { entry.sourceFingerprint = incoming; entry.contextFingerprint = ImportedMeeting.fingerprint([meeting.context]) }
+            // Imported before source fingerprints were kept (S41). The note's own source, when it
+            // already matches, settles it; otherwise compare what was kept then. The context's
+            // original isn't known, so it's only adopted when the note's matches, else kept.
+            let note = entry.noteID.flatMap { noteContent?($0) }
+            same = note?.source.map { ImportedMeeting.fingerprint([$0]) == incoming } == true
+                || (meeting.transcriptFingerprint == entry.transcriptFingerprint && meeting.speakerFingerprint == entry.speakerFingerprint)
+            if same { entry.sourceFingerprint = incoming }
+            if let context = note?.context, context == meeting.context { entry.contextFingerprint = ImportedMeeting.fingerprint([context]) }
         }
         if same { entry.pendingSourceFingerprint = nil; return }
         if entry.pendingSourceFingerprint != incoming, let noteID = entry.noteID { revised.append(Imported(noteID: noteID, title: meeting.title)) }
