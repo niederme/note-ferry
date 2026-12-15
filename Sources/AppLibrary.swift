@@ -268,6 +268,7 @@ extension AppDelegate {
         case nil: operation = .format
         case ProviderID.appleIntelligence: operation = .local
         case ProviderID.claude: operation = .claude
+        case ProviderID.openAI: operation = .openAI
         default: operation = .codex
         }
         resultContext = operation == .format ? "" : note.contextText
@@ -317,6 +318,7 @@ extension AppDelegate {
         switch run?.operation ?? operation {
         case .local: providerID = ProviderID.appleIntelligence; model = nil
         case .claude: providerID = ProviderID.claude; model = ClaudeRunner.modelID
+        case .openAI: providerID = ProviderID.openAI; model = OpenAIRunner.modelID
         default: providerID = ProviderID.codex; model = ProviderSettings.shared.codexModel
         }
         // Tokens when the provider reported them, and the time the summary took, for Details.

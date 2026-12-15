@@ -136,7 +136,7 @@ final class InterviewWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var closed = false
     private var generation = 0
     private var codex: CodexRunner?
-    private var claude: ClaudeRunner?
+    private var claude: SummaryAPIRunner?
     private var local: Task<Void, Never>?
 
     init(source: String, context: String, provider: SummaryProvider, model: String?, apiKey: String?, workspaceID: String?, resources: URL, codexExecutable: URL? = nil,
@@ -499,13 +499,18 @@ final class InterviewWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         } else {
             let codexWorker = provider == .codex ? CodexRunner() : nil
             let claudeWorker = provider == .claude ? ClaudeRunner() : nil
-            codex = codexWorker; claude = claudeWorker
+            let openAIWorker = provider == .openAI ? OpenAIRunner() : nil
+            codex = codexWorker; claude = claudeWorker ?? openAIWorker
             let source = source, context = context, resources = resources, model = model, apiKey = apiKey, workspaceID = workspaceID, executable = codexExecutable
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 var tokens: TokenUsage?
                 let result = Result<InterviewBatch, Error> {
                     if let codexWorker {
                         return try codexWorker.interview(transcript: source, context: context, history: history, resources: resources, executable: executable, model: model, onUsage: { tokens = $0 })
+                    }
+                    if let openAIWorker {
+                        guard let apiKey else { throw AppError.message("Add your OpenAI API key in Settings.") }
+                        return try openAIWorker.interview(transcript: source, context: context, history: history, resources: resources, apiKey: apiKey, onUsage: { tokens = $0 })
                     }
                     guard let claudeWorker, let apiKey else { throw AppError.message("Add your Claude API key in Settings.") }
                     return try claudeWorker.interview(transcript: source, context: context, history: history, resources: resources, apiKey: apiKey, workspaceID: workspaceID, onUsage: { tokens = $0 })

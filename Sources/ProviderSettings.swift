@@ -6,12 +6,14 @@ enum SummaryProvider: String, CaseIterable {
     case apple
     case codex
     case claude
+    case openAI = "openai"
 
     var displayName: String {
         switch self {
         case .apple: "Apple Intelligence"
         case .codex: "Codex"
         case .claude: "Claude"
+        case .openAI: "OpenAI"
         }
     }
 
@@ -20,6 +22,7 @@ enum SummaryProvider: String, CaseIterable {
         case .apple: "Summarize on this Mac with Apple Intelligence."
         case .codex: "Use your signed-in Codex account."
         case .claude: "Use your Claude API key."
+        case .openAI: "Use your OpenAI API key."
         }
     }
 }
@@ -46,6 +49,88 @@ final class ProviderSettings {
     ) {
         self.defaults = defaults
         self.keychainService = "\(bundleIdentifier).claude-api-key"
+        self.openAIKeychainService = "\(bundleIdentifier).openai-api-key"
+    }
+    private let openAIKeychainService: String
+
+    // MARK: OpenAI API key
+
+    /// The OpenAI key lives in its own Keychain item, read and written with SecItem, never the
+    /// `security` tool, which cuts a pasted secret at 128 characters (project keys are longer).
+    private var openAIKeychainQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: openAIKeychainService,
+         kSecAttrAccount as String: "openai-api-key"]
+    }
+
+    /// Whether OpenAI accepted the saved key. A first key is saved before its check, so until this
+    /// is set it can't complete setup, whatever the Settings window did meanwhile.
+    var openAIKeyVerified: Bool {
+        get { defaults.bool(forKey: "openAIKeyVerified") }
+        set { defaults.set(newValue, forKey: "openAIKeyVerified") }
+    }
+
+    func hasOpenAIAPIKey() throws -> Bool {
+        var query = openAIKeychainQuery
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[kSecUseAuthenticationContext as String] = context
+        switch SecItemCopyMatching(query as CFDictionary, nil) {
+        case errSecSuccess: return true
+        case errSecItemNotFound: return false
+        default: throw AppError.message("OpenAI Keychain status is unavailable. Try again after unlocking your Mac.")
+        }
+    }
+
+    func loadOpenAIAPIKey() throws -> String? {
+        var query = openAIKeychainQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        switch SecItemCopyMatching(query as CFDictionary, &result) {
+        case errSecSuccess:
+            guard let data = result as? Data, let key = String(data: data, encoding: .utf8) else {
+                throw AppError.message("OpenAI’s saved API key could not be read. Save it again in Settings.")
+            }
+            return key
+        case errSecItemNotFound: return nil
+        default: throw AppError.message("OpenAI’s API key could not be read from Keychain. Check your Mac’s Keychain access and try again.")
+        }
+    }
+
+    func saveOpenAIAPIKey(_ key: String) throws {
+        let data = Data(try Self.validatedOpenAIAPIKey(key).utf8)
+        switch SecItemUpdate(openAIKeychainQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary) {
+        case errSecSuccess: return
+        case errSecItemNotFound:
+            var item = openAIKeychainQuery
+            item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+            if SecItemAdd(item as CFDictionary, nil) == errSecSuccess { return }
+        default: break
+        }
+        throw AppError.message("OpenAI’s API key could not be saved to Keychain. Check your Mac’s Keychain access and try again.")
+    }
+
+    func deleteOpenAIAPIKey() throws {
+        let status = SecItemDelete(openAIKeychainQuery as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw AppError.message("OpenAI’s API key could not be removed from Keychain. Check your Mac’s Keychain access and try again.")
+        }
+    }
+
+    static func validatedOpenAIAPIKey(_ input: String) throws -> String {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { throw AppError.message("Paste an OpenAI API key to continue.") }
+        guard !value.contains(where: { $0.isWhitespace || $0.isNewline }) else {
+            throw AppError.message("The key contains spaces or line breaks. Paste only the API key.")
+        }
+        guard value.hasPrefix("sk-"), !value.hasPrefix("sk-ant-"), value.count >= 20, value.utf8.count <= 512,
+              value.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }) else {
+            throw AppError.message("This does not look like a complete OpenAI API key. Paste only the full key beginning sk-.")
+        }
+        return value
     }
 
     var defaultProvider: SummaryProvider {

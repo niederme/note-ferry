@@ -15,7 +15,7 @@ Use normal Paste to keep the formatting. **Paste and Match Style** removes it.
 
 ## Choose a summarizer
 
-Apple Intelligence requires a compatible Mac with macOS 26 or later and Apple Intelligence enabled. Codex and Claude require internet access. Claude API usage is billed separately from a Claude subscription.
+Apple Intelligence requires a compatible Mac with macOS 26 or later and Apple Intelligence enabled. Codex, Claude and OpenAI require internet access. Claude and OpenAI API usage is billed separately from a Claude subscription.
 
 On first launch, choose **Set Up Summaries** for provider-specific setup, or **Use Format Only** to start without an account. Setup shows whether the selected provider is available and never silently switches providers. Reopen the same flow with **Note Ferry → Settings… → Run Setup Again…**; saved connections and preferences are preserved. Change your default in Settings, or use the bottom-bar picker for the current text. **Format only** stays local regardless of the summarizer.
 
@@ -30,6 +30,12 @@ Install the [Codex CLI](https://developers.openai.com/codex/cli/) and run `codex
 For a one-paste Claude setup, create an API key scoped to Anthropic’s **Default workspace**, then choose **Paste & connect** in Settings. That button saves and checks the key in one click. You can also paste into the field and choose **Connect**. The key is masked while editing unless you choose **Show key**, cleared from the field after saving, and stored in this Mac’s Keychain. The clipboard is left unchanged. Note Ferry checks the key with Anthropic without sending a transcript. If that check fails, **Retry connection** checks the saved key again without another paste.
 
 For an organization-wide key, Note Ferry selects the Default workspace when Anthropic makes it available. If Default cannot be determined, Settings asks for a workspace ID and links to the workspace list. The key remains saved, so you only enter the workspace ID. Your first Claude summary asks you to confirm sending the text and key to Anthropic.
+
+### OpenAI
+
+Create an API key in your OpenAI dashboard, then choose **Paste & connect** in Settings, or paste it into the field and choose **Connect**. Long project keys are kept whole in this Mac’s Keychain. Connecting checks the key and the model (gpt-6-luna) with OpenAI without sending a transcript. Your first OpenAI summary asks you to confirm sending the text and key to OpenAI. Requests ask OpenAI not to store them. API use is billed separately from a ChatGPT subscription.
+
+New OpenAI accounts have low tokens-per-minute limits. A long source can be more than your limit allows at once: Note Ferry says the source is too long for your account’s current limits rather than asking you to try again. Shorten the source, or raise your usage tier with OpenAI.
 
 ## Clarify before summarizing
 
@@ -134,6 +140,6 @@ If Codex is missing or signed out, install it and run `codex login` in Terminal.
 
 Each interview answer is limited to 2,000 characters. The combined answered questions and answers, including their labels and separators, must fit within 24,000 characters for Codex/Claude or 1,800 for Apple Intelligence. Apple’s interview history has an additional context limit. If a limit is reached, shorten answers or finish with the accepted answers; the app does not silently truncate them.
 
-Text to summarize must contain at least 100 characters. Codex and Claude accept up to 400 KB; Apple Intelligence currently accepts up to 100 KB. Larger input is rejected rather than cut off. Each Codex or Claude request times out after ten minutes; an interview can involve several requests.
+Text to summarize must contain at least 100 characters. Codex, Claude and OpenAI accept up to 400 KB; Apple Intelligence currently accepts up to 100 KB. Larger input is rejected rather than cut off. Each Codex or Claude request times out after ten minutes; an interview can involve several requests.
 
 [Report a problem](https://github.com/niederme/note-ferry/issues), including your macOS version, selected summarizer, and a small fictional example. Please leave private transcripts and credentials out of reports.
