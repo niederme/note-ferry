@@ -112,6 +112,8 @@ enum LibraryError: LocalizedError, Equatable {
     case sourceNoLongerKept
     case nothingToFormat
     case tooLarge
+    /// A meeting imported before whose note was deleted for good.
+    case importedBefore
     case sourceChangedSinceSummary
 
     var errorDescription: String? {
@@ -123,6 +125,7 @@ enum LibraryError: LocalizedError, Equatable {
         case .sourceNoLongerKept: return "Source no longer kept. Paste a new source to summarize again."
         case .nothingToFormat: return "There’s no source to format."
         case .tooLarge: return "This text is larger than 400 KB. Nothing was saved."
+        case .importedBefore: return "This meeting was imported before and its note was deleted."
         case .sourceChangedSinceSummary: return "The source changed after that summary, so it can’t be undone. Nothing was changed."
         }
     }
@@ -178,6 +181,8 @@ final class LibraryStore {
     }
 
     /// Opens or creates the library in `directory`. Pass nil for an in-memory library (tests, history off).
+    /// An older library is upgraded by Core Data's lightweight migration, from the copy of its
+    /// model that Core Data keeps in each store (tested with a version 1 library).
     init(directory: URL?) throws {
         self.directory = directory
         container = NSPersistentContainer(name: "NoteFerryLibrary", managedObjectModel: LibraryModel.shared)
@@ -324,6 +329,65 @@ final class LibraryStore {
             }
             self.bumpRevision(note, now: now)
             return note
+        }
+    }
+
+    /// A meeting from another app (S41), made in one save. A note already made for the same
+    /// source and meeting id, even one in Recently Deleted, is returned instead, so a meeting
+    /// never becomes two notes. `questions` are asked before anything goes to a model.
+    func importMeeting(source: String, id importID: String, text: String, context contextText: String, date: Date, dateSource: String,
+                       questions: [ClarificationQuestion], provider: SummaryProvider, folderID: UUID? = nil,
+                       timeZone: TimeZone = .current, now: Date = Date()) throws -> (note: LibraryNote, isNew: Bool) {
+        guard !text.isEmpty, text.utf8.count <= Self.maxTextBytes, contextText.utf8.count <= Self.maxTextBytes else { throw LibraryError.tooLarge }
+        return try perform {
+            let request = NSFetchRequest<NSManagedObject>(entityName: "Note")
+            request.predicate = NSPredicate(format: "importSource == %@ AND importID == %@", source, importID)
+            request.fetchLimit = 1
+            if let existing = try self.context.fetch(request).first { return (try self.snapshot(existing), false) }
+            // Imported before and deleted for good: it stays deleted.
+            let key = "\(source)/\(importID)"
+            let receipts = NSFetchRequest<NSManagedObject>(entityName: "ImportReceipt")
+            receipts.predicate = NSPredicate(format: "importKey == %@", key)
+            receipts.fetchLimit = 1
+            if try self.context.fetch(receipts).first != nil { throw LibraryError.importedBefore }
+            let note = NSEntityDescription.insertNewObject(forEntityName: "Note", into: self.context)
+            let noteID = UUID(), sourceRevision = UUID()
+            let receipt = NSEntityDescription.insertNewObject(forEntityName: "ImportReceipt", into: self.context)
+            receipt.setValue(key, forKey: "importKey")
+            receipt.setValue(noteID, forKey: "noteID")
+            receipt.setValue(now, forKey: "createdAt")
+            note.setValue(noteID, forKey: "id")
+            note.setValue(now, forKey: "createdAt")
+            note.setValue(date, forKey: "sortDate")
+            note.setValue(date, forKey: "meetingDate")
+            note.setValue(dateSource, forKey: "meetingDateSource")
+            note.setValue(timeZone.identifier, forKey: "meetingTimeZone")
+            note.setValue(LibraryNote.Kind.summary.rawValue, forKey: "kind")
+            note.setValue("", forKey: "bodyMarkdown")
+            note.setValue(source, forKey: "importSource")
+            note.setValue(importID, forKey: "importID")
+            note.setValue(contextText, forKey: "contextText")
+            note.setValue(sourceRevision, forKey: "sourceRevisionID")
+            note.setValue(true, forKey: "hasSource")
+            if let folderID { note.setValue(try self.fetchFolder(folderID), forKey: "folder") }
+            let record = self.insertSource(noteID: noteID, now: now)
+            record.setValue(text, forKey: "sourceText")
+            record.setValue(contextText, forKey: "contextText")
+            record.setValue(sourceRevision, forKey: "sourceRevisionID")
+            var status = LibraryNote.Status.readyToSummarize
+            if !questions.isEmpty {
+                var progress = InterviewProgress(provider: provider.rawValue, sourceRevisionID: sourceRevision)
+                progress.pending = questions.map { Clarification(id: UUID().uuidString, question: $0, answer: "") }
+                progress.round = 1
+                progress.drafts = Array(repeating: "", count: questions.count)
+                progress.selectedOptions = Array(repeating: nil, count: questions.count)
+                note.setValue(progress.json(), forKey: "interviewJSON")
+                status = .interviewing
+            }
+            note.setValue(status.rawValue, forKey: "status")
+            self.bumpRevision(note, now: now)
+            do { try self.save() } catch { self.context.rollback(); throw error }
+            return (try self.snapshot(note), true)
         }
     }
 
@@ -948,5 +1012,19 @@ final class LibraryStore {
     private static func decodeIDs(_ json: String?) -> [UUID] {
         guard let data = json?.data(using: .utf8) else { return [] }
         return (try? JSONDecoder().decode([UUID].self, from: data)) ?? []
+    }
+}
+
+extension LibraryStore {
+    /// Makes the note for a finished meeting (S41), or finds the one made before. Nil when the
+    /// meeting's note was deleted for good, so it isn't imported again.
+    func importMeeting(_ meeting: ImportedMeeting, provider: SummaryProvider) throws -> (id: UUID, isNew: Bool)? {
+        do {
+            let made = try importMeeting(source: meeting.source, id: meeting.id, text: meeting.sourceText, context: meeting.context,
+                                         date: meeting.startedAt, dateSource: meeting.dateSource, questions: meeting.speakerQuestions, provider: provider)
+            return (made.note.id, made.isNew)
+        } catch LibraryError.importedBefore {
+            return nil
+        }
     }
 }

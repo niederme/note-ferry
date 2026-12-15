@@ -263,6 +263,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         settingsBody.addArrangedSubview(interviewToggle)
         label("Adds time and model usage. You can skip questions when they appear.", in: settingsBody, secondary: true)
         makeHistorySection()
+        makeMeetingSourcesSection()
         feedback.font = .systemFont(ofSize: 12); feedback.isHidden = true
         root.addArrangedSubview(feedback)
         feedback.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
@@ -298,6 +299,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         intro.isHidden = !onboarding
         settingsBody.isHidden = welcome
         historySection.isHidden = onboarding
+        meetingSourcesSection.isHidden = onboarding
         setupButton.isHidden = onboarding
         backButton.isHidden = !onboarding || welcome
         formatOnlyButton.isHidden = !onboarding
@@ -419,6 +421,69 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         keepHistoryToggle.state = history.isOn ? .on : .off
         keepSourceToggle.state = history.keepSourceText ? .on : .off
         keepSourceToggle.isEnabled = history.isOn
+        refreshMeetingSources()
+    }
+
+    // MARK: Meeting sources (S41)
+
+    var meetingSources = MeetingSourceSettings.shared
+    var wisprInstalled: () -> Bool = { WisprFlowSource().isInstalled }
+    /// The last problem reading Wispr Flow, if any.
+    var meetingSourceProblem: () -> String? = { nil }
+    /// A switch changed; `turnedOff` names the source that was switched off.
+    var onMeetingSourcesChange: ((_ turnedOff: String?) -> Void)?
+    let wisprToggle = NSButton(checkboxWithTitle: "Wispr Flow", target: nil, action: nil)
+    let notificationTitlesToggle = NSButton(checkboxWithTitle: "Show meeting titles in notifications", target: nil, action: nil)
+    private let meetingSourcesSection = NSStackView()
+    private let wisprDetail = NSTextField(wrappingLabelWithString: "")
+
+    private func makeMeetingSourcesSection() {
+        configure(meetingSourcesSection, spacing: 8)
+        settingsBody.addArrangedSubview(meetingSourcesSection)
+        meetingSourcesSection.widthAnchor.constraint(equalTo: settingsBody.widthAnchor).isActive = true
+        let separator = NSBox(); separator.boxType = .separator
+        meetingSourcesSection.addArrangedSubview(separator)
+        separator.widthAnchor.constraint(equalTo: meetingSourcesSection.widthAnchor).isActive = true
+        let title = NSTextField(labelWithString: "Meeting sources")
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        meetingSourcesSection.addArrangedSubview(title)
+        wisprToggle.target = self; wisprToggle.action = #selector(meetingSourcesChanged)
+        meetingSourcesSection.addArrangedSubview(wisprToggle)
+        wisprDetail.font = .systemFont(ofSize: 13); wisprDetail.textColor = .secondaryLabelColor
+        meetingSourcesSection.addArrangedSubview(wisprDetail)
+        wisprDetail.widthAnchor.constraint(equalTo: meetingSourcesSection.widthAnchor).isActive = true
+        notificationTitlesToggle.target = self; notificationTitlesToggle.action = #selector(meetingSourcesChanged)
+        meetingSourcesSection.addArrangedSubview(notificationTitlesToggle)
+    }
+
+    func refreshMeetingSources() {
+        guard window != nil else { return }
+        let installed = wisprInstalled()
+        let on = meetingSources.isEnabled(WisprFlowSource.sourceID)
+        wisprToggle.state = on ? .on : .off
+        wisprToggle.isEnabled = history.isOn && installed || on
+        notificationTitlesToggle.state = meetingSources.showTitlesInNotifications ? .on : .off
+        notificationTitlesToggle.isHidden = !on
+        meetingSourcesSection.isHidden = onboarding
+        var detail: String
+        if !installed { detail = "Wispr Flow isn’t installed on this Mac." }
+        else if !history.isOn { detail = "Turn on Keep note history to import meetings." }
+        else if on, let since = meetingSources.enabledSince(WisprFlowSource.sourceID) {
+            detail = "Each Wispr Flow meeting that ends after \(since.formatted(date: .abbreviated, time: .shortened)) arrives as a note once Wispr Flow finishes its transcript. Note Ferry reads Wispr Flow’s files on this Mac and never changes its meetings. Nothing goes to a summarizer until you choose Summarize."
+            if let problem = meetingSourceProblem() { detail += "\n\n" + problem }
+        } else {
+            detail = "Bring each finished Wispr Flow meeting in as a note, with speaker names where Wispr Flow knows them. Only meetings that end after you turn this on are imported."
+        }
+        wisprDetail.stringValue = detail
+    }
+
+    @objc private func meetingSourcesChanged() {
+        let wasOn = meetingSources.isEnabled(WisprFlowSource.sourceID)
+        let on = wisprToggle.state == .on
+        meetingSources.setEnabled(WisprFlowSource.sourceID, on)
+        meetingSources.showTitlesInNotifications = notificationTitlesToggle.state == .on
+        refreshMeetingSources()
+        onMeetingSourcesChange?(wasOn && !on ? WisprFlowSource.sourceID : nil)
     }
 
     @objc private func historyChanged() {

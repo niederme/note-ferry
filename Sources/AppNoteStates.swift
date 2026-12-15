@@ -530,6 +530,7 @@ extension AppDelegate {
         lines.append("Date: \(note.date.formatted(date: .long, time: .omitted)), \(dateOrigin)")
         lines.append("Created: \(note.createdAt.formatted(date: .abbreviated, time: .shortened))")
         lines.append("Updated: \(note.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+        if let origin = note.importSource { lines.append("From: \(Self.importSourceName(origin))") }
         lines.append("")
         if note.kind == .format && !note.bodyMarkdown.isEmpty {
             lines.append("Formatted on this Mac. No AI was used.")
@@ -558,6 +559,11 @@ extension AppDelegate {
             lines.append("Apple Notes: not exported yet")
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Where an imported note came from, by its source id.
+    static func importSourceName(_ id: String) -> String {
+        id == WisprFlowSource.sourceID ? "Wispr Flow" : id
     }
 
     static func providerName(_ id: String) -> String {

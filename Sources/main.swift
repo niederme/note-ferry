@@ -117,6 +117,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         controller.onSetupComplete = { [weak self] in self?.showHistoryChoice(upgrading: false) }
         controller.onHistoryChange = { [weak self] in self?.applyHistorySetting() }
         controller.onHistoryCommand = { [weak self] command in self?.runHistoryCommand(command) }
+        controller.meetingSourceProblem = { [weak self] in self?.meetingImports.lastError }
+        controller.onMeetingSourcesChange = { [weak self] turnedOff in
+            guard let self else { return }
+            if let turnedOff { self.meetingImports.dropWaiting(source: turnedOff) }
+            else if self.meetingImports.settings.isEnabled(WisprFlowSource.sourceID) { self.meetingImports.requestNotificationPermission() }
+            self.applyMeetingSources()
+        }
         return controller
     }()
     let copyButton = NSButton(title: "Copy summary", target: nil, action: nil)
@@ -141,6 +148,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var lastWrite: Int?
     // Note history. All nil or empty with history off.
     var history = HistorySettings.shared
+    /// Meetings imported from Wispr Flow (S41), while history and its switch are on.
+    let meetingImports = MeetingImportService()
     var makeLibraryStore: () throws -> LibraryStore = { try LibraryStore(directory: LibraryStore.defaultDirectory()) }
     var libraryExists: () -> Bool = {
         (try? LibraryStore.defaultDirectory()).map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Library.sqlite").path) } ?? false
@@ -1000,7 +1009,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             beginSummary(action, text: text, context: context, clarifications: retry.answers, interviewUsage: retry.usage, initialClipboard: initialClipboard, apiKey: apiKey, claudeWorkspaceID: claudeWorkspaceID, codexModel: model)
             return
         }
-        if ProviderSettings.shared.clarificationInterviewEnabled || choice != nil {
+        // An imported meeting always gets its questions, whatever the setting: its speakers need checking.
+        if ProviderSettings.shared.clarificationInterviewEnabled || choice != nil || openedNote?.importSource != nil {
             let provider = selectedProvider
             // With history on, the interview is saved on the note as it goes, and an unfinished one picks up where it stopped (S14).
             guard let saved = prepared ?? prepareInterview() else { return }

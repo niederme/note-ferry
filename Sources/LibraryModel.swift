@@ -18,13 +18,13 @@ enum ProviderID {
 ///
 /// Two configurations:
 /// - Library: Note, Folder and AppleNotesExport. Local in 3.0; mirrored to iCloud in 3.1.
-/// - Device: SourceRecord and AppleNoteLink. Always local to this Mac and never synced, so a
-///   source or an Apple Notes id can't reach iCloud by accident.
+/// - Device: SourceRecord, AppleNoteLink and ImportReceipt. Always local to this Mac and never
+///   synced, so a source or an Apple Notes id can't reach iCloud by accident.
 ///
 /// Nothing here depends on AppKit, so the same model can serve a later iOS app.
 enum LibraryModel {
     /// Bumped whenever the model changes. Changes must stay additive, like CloudKit's production schema.
-    static let version = 1
+    static let version = 2
     static let libraryConfiguration = "Library"
     static let deviceConfiguration = "Device"
 
@@ -34,7 +34,8 @@ enum LibraryModel {
 
     static let shared: NSManagedObjectModel = make()
 
-    static func make() -> NSManagedObjectModel {
+    /// The model as it was at `version`, to check that a test library really is that version.
+    static func make(version: Int = LibraryModel.version) -> NSManagedObjectModel {
         func attribute(_ name: String, _ type: NSAttributeType, default value: Any? = nil) -> NSAttributeDescription {
             let description = NSAttributeDescription()
             description.name = name
@@ -132,6 +133,13 @@ enum LibraryModel {
             attribute("notesModifiedAt", .dateAttributeType),
             attribute("attachmentCount", .integer64AttributeType, default: 0),
         ])
+        // One per imported meeting, by source and meeting id, kept when its note is deleted for
+        // good, so a meeting the person deleted is never imported again (version 2).
+        let receipt = entity("ImportReceipt", [
+            attribute("importKey", .stringAttributeType),
+            attribute("noteID", .UUIDAttributeType),
+            attribute("createdAt", .dateAttributeType),
+        ])
         relate(note, "folder", to: folder, toMany: false, deleteRule: .nullifyDeleteRule,
                inverse: "notes", inverseToMany: true, inverseDeleteRule: .nullifyDeleteRule)
         // One level of folders in 3.0; parent is modelled now so nesting needs no schema change.
@@ -141,9 +149,10 @@ enum LibraryModel {
                inverse: "note", inverseToMany: false, inverseDeleteRule: .nullifyDeleteRule)
 
         let model = NSManagedObjectModel()
-        model.entities = [note, folder, export, source, link]
+        let device = version >= 2 ? [source, link, receipt] : [source, link]
+        model.entities = [note, folder, export] + device
         model.setEntities([note, folder, export], forConfigurationName: libraryConfiguration)
-        model.setEntities([source, link], forConfigurationName: deviceConfiguration)
+        model.setEntities(device, forConfigurationName: deviceConfiguration)
         model.versionIdentifiers = ["\(version)"]
         return model
     }
