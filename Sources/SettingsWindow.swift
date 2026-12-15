@@ -469,7 +469,7 @@ final class ProviderSettingsWindow: NSObject, NSWindowDelegate {
         if !installed { detail = "Wispr Flow isn’t installed on this Mac." }
         else if !history.isOn { detail = "Turn on Keep note history to import meetings." }
         else if on, let since = meetingSources.enabledSince(WisprFlowSource.sourceID) {
-            detail = "Each Wispr Flow meeting that ends after \(since.formatted(date: .abbreviated, time: .shortened)) arrives as a note once Wispr Flow finishes its transcript. Note Ferry reads Wispr Flow’s files on this Mac and never changes them. Nothing goes to a summarizer until you choose Summarize."
+            detail = "Each Wispr Flow meeting that ends after \(since.formatted(date: .abbreviated, time: .shortened)) arrives as a note once Wispr Flow finishes its transcript. Note Ferry reads Wispr Flow’s files on this Mac and never changes its meetings. Nothing goes to a summarizer until you choose Summarize."
             if let problem = meetingSourceProblem() { detail += "\n\n" + problem }
         } else {
             detail = "Bring each finished Wispr Flow meeting in as a note, with speaker names where Wispr Flow knows them. Only meetings that end after you turn this on are imported."

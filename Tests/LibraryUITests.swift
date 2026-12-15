@@ -1185,6 +1185,9 @@ verify(!app.preview.enclosingScrollView!.isHidden && app.preview.isEditable && a
 verify(app.sourceLabel.stringValue != "Context" && app.editedInterview == nil, "Turning history off kept Context's label or answers")
 type("Not kept either", into: app.preview)
 verify((try? store.note(cardID).contextText) == "Friday means the 21st.", "Turning history off from Context changed the note")
+// An old import notification clicked with history off leaves the plain editor alone.
+app.meetingImports.onOpenNote?(imported.note.id)
+verify(app.preview.string == "Not kept either" && app.library == nil, "Clicking an import notification with history off cleared the editor")
 history.choice = .keep
 app.applyHistorySetting()
 

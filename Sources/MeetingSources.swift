@@ -70,12 +70,21 @@ struct ImportedMeeting: Equatable {
 
     /// The context saved with the note. It names speakers, not attendees: people who stayed
     /// silent aren't known.
+    /// It fits within Summarize's context limit: names that don't fit are counted, never cut.
     var context: String {
         let names = speakingOrder.map { speaker($0).label }
-        var shown = Array(names.prefix(12))
-        if names.count > shown.count { shown.append("and \(names.count - shown.count) more") }
         let title = self.title.count > 200 ? String(self.title.prefix(200)) + "…" : self.title
-        return "Meeting: \(title). Recorded in Wispr Flow. Speakers: \(shown.joined(separator: ", "))."
+        let opening = "Meeting: \(title). Recorded in Wispr Flow. Speakers: "
+        // Room for the closing "and N more." however many are left out.
+        let budget = SummaryContext.maximumCharacters - opening.count - " and 999 more.".count
+        var shown: [String] = []
+        for name in names.prefix(12) {
+            let next = (shown + [name]).joined(separator: ", ")
+            guard next.count <= budget else { break }
+            shown.append(name)
+        }
+        if names.count > shown.count { shown.append("and \(names.count - shown.count) more") }
+        return opening + shown.joined(separator: ", ") + "."
     }
 
     /// Changes when the transcript's words or who said them change.
@@ -103,8 +112,12 @@ struct ImportedMeeting: Equatable {
             if first[segment.speaker] == nil, !text.isEmpty { first[segment.speaker] = text }
         }
         let total = max(1, words.values.reduce(0, +))
-        let named = Set(speakers.compactMap(\.name))
-        let options = Array(invitees.filter { !named.contains($0) && !$0.isEmpty && $0.count <= 180 }.prefix(3))
+        var taken = Set(speakers.compactMap { $0.name?.lowercased() })
+        var options: [String] = []
+        for invitee in invitees.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where options.count < 3 {
+            guard !invitee.isEmpty, invitee.count <= 180, taken.insert(invitee.lowercased()).inserted else { continue }
+            options.append(invitee)
+        }
         return speakingOrder
             .filter { speaker($0).name == nil && (words[$0] ?? 0) >= 20 && Double(words[$0] ?? 0) / Double(total) >= 0.02 }
             .sorted { (words[$0] ?? 0) > (words[$1] ?? 0) }
@@ -128,12 +141,15 @@ enum MeetingSourceError: LocalizedError, Equatable {
     case formatChanged(String)
     case unreadable(String)
     case notFound
+    /// The meeting or its transcript changed while it was being read: settle again.
+    case changed
 
     var errorDescription: String? {
         switch self {
         case .formatChanged(let detail): "Wispr Flow’s data isn’t in the format Note Ferry knows (\(detail)). Meetings won’t be imported until Note Ferry is updated."
         case .unreadable(let detail): "Note Ferry couldn’t read Wispr Flow’s meetings: \(detail)"
         case .notFound: "That meeting is no longer in Wispr Flow."
+        case .changed: "The meeting changed while it was being read."
         }
     }
 }
@@ -150,7 +166,9 @@ protocol MeetingSource: AnyObject {
     func checkFormat() throws
     /// Meetings that ended at or after `date`, deleted ones included so they leave the queue.
     func meetings(endedSince date: Date) throws -> [MeetingCandidate]
-    func meeting(_ id: String) throws -> ImportedMeeting
+    /// Reads a meeting in full, but only if it's still finished and its transcript is still the
+    /// one `stamp` describes, before and after the read. Otherwise throws `.changed`.
+    func meeting(_ id: String, stamp: String?) throws -> ImportedMeeting
 }
 
 // MARK: Wispr Flow
@@ -186,23 +204,13 @@ final class WisprFlowSource: MeetingSource {
         try withDatabase { db in
             let columns = try self.columns(db)
             guard Self.requiredColumns.isSubset(of: columns) else { throw MeetingSourceError.formatChanged("missing columns") }
-            let optional = ["transcriptReady", "latestRecordingStopSeq", "refinePipelineRanThroughStopSeq", "refineStatus"].filter(columns.contains)
-            let names = ["id", "title", "endedAt", "modifiedAt", "isDeleted", "finalized"] + optional
+            let names = ["id", "title", "endedAt", "modifiedAt", "isDeleted"] + Self.readinessColumns.filter(columns.contains)
             let rows = try self.query(db, "SELECT \(names.joined(separator: ", ")) FROM Meetings WHERE endedAt IS NOT NULL AND endedAt >= ?",
                                       [Int64(date.timeIntervalSince1970 * 1000)])
             return rows.compactMap { row -> MeetingCandidate? in
                 guard let id = row["id"] as? String, !id.contains("/"), !id.contains(".."), let ended = Self.int(row["endedAt"]) else { return nil }
-                var waiting: String?
-                if Self.int(row["finalized"]) != 1 { waiting = "Wispr Flow to finish the meeting" }
-                else if row.keys.contains("transcriptReady"), Self.int(row["transcriptReady"]) != 1 { waiting = "Wispr Flow’s transcript" }
-                else if let latest = Self.int(row["latestRecordingStopSeq"]), let through = Self.int(row["refinePipelineRanThroughStopSeq"]), through < latest {
-                    // Seen on a paused and resumed meeting: marked finalized while the refined
-                    // transcript still covered only the part before the pause.
-                    waiting = "Wispr Flow to refine the resumed recording"
-                }
-                else if let status = row["refineStatus"] as? String, status != "complete" { waiting = "Wispr Flow’s refined transcript" }
-                let attributes = try? FileManager.default.attributesOfItem(atPath: self.transcriptURL(id).path)
-                let stamp = attributes.map { "\(($0[.size] as? NSNumber)?.int64Value ?? -1)-\((($0[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0))" }
+                var waiting = Self.waitingFor(row)
+                let stamp = self.stamp(id)
                 if waiting == nil, stamp == nil { waiting = "Wispr Flow’s refined transcript" }
                 return MeetingCandidate(id: id, title: row["title"] as? String ?? "", endedAt: Date(timeIntervalSince1970: Double(ended) / 1000),
                                         modifiedAt: Self.date(row["modifiedAt"]), isDeleted: Self.int(row["isDeleted"]) == 1,
@@ -211,18 +219,53 @@ final class WisprFlowSource: MeetingSource {
         }
     }
 
-    func meeting(_ id: String) throws -> ImportedMeeting {
-        let row: [String: Any] = try withDatabase { db in
-            let columns = try self.columns(db)
-            let wanted = ["id", "title", "createdAt", "endedAt", "isDeleted", "recordedMs", "calendarOccurrenceStartAtUtc",
-                          "speakerAssignments", "speakerMap", "participantNames"].filter(columns.contains)
-            guard let row = try self.query(db, "SELECT \(wanted.joined(separator: ", ")) FROM Meetings WHERE id = ?", [id]).first,
-                  Self.int(row["isDeleted"]) != 1 else { throw MeetingSourceError.notFound }
-            return row
+    /// The columns that say whether a meeting is finished, as many as this version of Wispr Flow has.
+    static let readinessColumns = ["finalized", "transcriptReady", "latestRecordingStopSeq", "refinePipelineRanThroughStopSeq", "refineStatus", "modifiedAt"]
+
+    /// Why a meeting row isn't finished yet, or nil when it is.
+    static func waitingFor(_ row: [String: Any]) -> String? {
+        if int(row["finalized"]) != 1 { return "Wispr Flow to finish the meeting" }
+        if row.keys.contains("transcriptReady"), int(row["transcriptReady"]) != 1 { return "Wispr Flow’s transcript" }
+        if let latest = int(row["latestRecordingStopSeq"]) {
+            // Seen on a paused and resumed meeting: marked finalized while the refined transcript
+            // still covered only the part before the pause. An unknown refined-through counts as behind.
+            guard let through = int(row["refinePipelineRanThroughStopSeq"]), through >= latest else { return "Wispr Flow to refine the resumed recording" }
         }
+        if let status = row["refineStatus"] as? String, status != "complete" { return "Wispr Flow’s refined transcript" }
+        return nil
+    }
+
+    /// Identifies one version of a transcript file: replaced or rewritten, it changes.
+    func stamp(_ id: String) -> String? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: transcriptURL(id).path) else { return nil }
+        let size = (attributes[.size] as? NSNumber)?.int64Value ?? -1
+        let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let file = (attributes[.systemFileNumber] as? NSNumber)?.int64Value ?? 0
+        return "\(file)-\(size)-\(modified)"
+    }
+
+    func meeting(_ id: String, stamp expected: String?) throws -> ImportedMeeting {
+        let wanted = ["id", "title", "createdAt", "endedAt", "isDeleted", "recordedMs", "calendarOccurrenceStartAtUtc",
+                      "speakerAssignments", "speakerMap", "participantNames"] + Self.readinessColumns
+        func readRow() throws -> [String: Any] {
+            try withDatabase { db in
+                let columns = try self.columns(db)
+                guard let row = try self.query(db, "SELECT \(wanted.filter(columns.contains).joined(separator: ", ")) FROM Meetings WHERE id = ?", [id]).first,
+                      Self.int(row["isDeleted"]) != 1 else { throw MeetingSourceError.notFound }
+                return row
+            }
+        }
+        // Finished, with the transcript that settled, both before and after reading it.
+        let row = try readRow()
+        guard Self.waitingFor(row) == nil, let expected, stamp(id) == expected else { throw MeetingSourceError.changed }
+        let data = try Data(contentsOf: transcriptURL(id))
+        let after = try readRow()
+        guard Self.waitingFor(after) == nil, stamp(id) == expected,
+              Self.int(after["latestRecordingStopSeq"]) == Self.int(row["latestRecordingStopSeq"]),
+              "\(after["modifiedAt"] ?? "")" == "\(row["modifiedAt"] ?? "")" else { throw MeetingSourceError.changed }
         guard let ended = Self.int(row["endedAt"]) else { throw MeetingSourceError.notFound }
         let endedAt = Date(timeIntervalSince1970: Double(ended) / 1000)
-        let segments = try Self.segments(Data(contentsOf: transcriptURL(id)))
+        let segments = try Self.segments(data)
         guard !segments.isEmpty else { throw MeetingSourceError.unreadable("the refined transcript has no text yet.") }
         let (startedAt, dateSource) = Self.start(created: Self.date(row["createdAt"]), endedAt: endedAt,
                                                  recordedMs: Self.int(row["recordedMs"]), calendarStartMs: Self.int(row["calendarOccurrenceStartAtUtc"]))
@@ -399,6 +442,12 @@ final class MeetingSourceSettings {
         defaults.set(on ? (enabledSince(source) ?? now) : nil, forKey: "meetingSource.\(source).enabledSince")
     }
     func isEnabled(_ source: String) -> Bool { enabledSince(source) != nil }
+    /// Imports were paused (note history turned off): meetings that end before `date` are never
+    /// imported, so turning history back on doesn't bring in what happened while it was off.
+    func moveCutoff(_ source: String, to date: Date) {
+        guard let since = enabledSince(source), since < date else { return }
+        defaults.set(date, forKey: "meetingSource.\(source).enabledSince")
+    }
 
     /// Notifications name the meeting unless this is off.
     var showTitlesInNotifications: Bool {
@@ -422,6 +471,9 @@ struct MeetingQueueEntry: Codable, Equatable {
     var speakerFingerprint: String?
     var noteID: UUID?
     var detail: String?
+    /// Saves that failed in a row, and when to try again.
+    var failures: Int?
+    var retryAt: Date?
 }
 
 /// The queue, saved as a small JSON file so it survives quitting.
@@ -464,37 +516,56 @@ final class MeetingImporter {
     let settings: MeetingSourceSettings
     let queue: MeetingQueue
     let settleTime: TimeInterval
-    /// Makes the note, or finds the one already made for this meeting, so a meeting is never two notes.
-    let createNote: (ImportedMeeting) throws -> (id: UUID, isNew: Bool)
+    /// Makes the note, or finds the one already made for this meeting, so a meeting is never two
+    /// notes. Nil when the meeting's note was made before and deleted for good.
+    let createNote: (ImportedMeeting) throws -> (id: UUID, isNew: Bool)?
     private(set) var lastError: [String: String] = [:]
+    /// The longest source a note holds, as `LibraryStore.maxTextBytes`.
+    static let maxSourceBytes = 400_000
 
     init(sources: [MeetingSource], settings: MeetingSourceSettings, queue: MeetingQueue, settleTime: TimeInterval = 20,
-         createNote: @escaping (ImportedMeeting) throws -> (id: UUID, isNew: Bool)) {
+         createNote: @escaping (ImportedMeeting) throws -> (id: UUID, isNew: Bool)?) {
         self.sources = sources; self.settings = settings; self.queue = queue; self.settleTime = settleTime; self.createNote = createNote
     }
 
-    /// One pass over every source that's on. Returns the notes it made.
+    /// Runs a note's save, or returns false without running it once imports have been turned off.
+    typealias SaveGate = (() throws -> Void) throws -> Bool
+
+    /// One pass over every source that's on. Returns the notes it made. Each save goes through
+    /// `gate`, so turning imports off stops them between meetings and never mid-save.
     @discardableResult
-    func reconcile(now: Date = Date()) -> [Imported] {
+    func reconcile(now: Date = Date(), gate: SaveGate? = nil) -> [Imported] {
         var made: [Imported] = []
         for source in sources {
             guard let since = settings.enabledSince(source.id) else { continue }
             guard source.isInstalled else { lastError[source.id] = nil; continue }
+            var problem: String?
             do {
                 try source.checkFormat()
                 for candidate in try source.meetings(endedSince: since) {
-                    if let note = try step(source, candidate, now: now) { made.append(note) }
+                    // One meeting's problem never holds up the others.
+                    do { if let note = try step(source, candidate, now: now, gate: gate) { made.append(note) } }
+                    catch let error as MeetingSourceError where error != .notFound {
+                        if case .formatChanged = error { throw error }
+                        problem = error.localizedDescription
+                    } catch {
+                        problem = "Note Ferry couldn’t read a Wispr Flow transcript. It will try again."
+                    }
                 }
-                lastError[source.id] = nil
             } catch {
-                lastError[source.id] = error.localizedDescription
+                problem = error.localizedDescription
             }
+            let failed = queue.entries.filter { $0.key.hasPrefix(source.id + "/") && $0.value.state == .failed }.count
+            if problem == nil, failed > 0 {
+                problem = failed == 1 ? "One meeting couldn’t be imported because it’s too long." : "\(failed) meetings couldn’t be imported because they’re too long."
+            }
+            lastError[source.id] = problem
         }
         try? queue.save()
         return made
     }
 
-    private func step(_ source: MeetingSource, _ candidate: MeetingCandidate, now: Date) throws -> Imported? {
+    private func step(_ source: MeetingSource, _ candidate: MeetingCandidate, now: Date, gate: SaveGate?) throws -> Imported? {
         var entry = queue[source.id, candidate.id] ?? MeetingQueueEntry(state: .waiting, endedAt: candidate.endedAt)
         guard entry.state == .waiting else { return nil }
         if candidate.isDeleted { queue[source.id, candidate.id] = nil; return nil }
@@ -511,26 +582,41 @@ final class MeetingImporter {
             queue[source.id, candidate.id] = entry
             return nil
         }
-        guard now.timeIntervalSince(entry.stampSeenAt!) >= settleTime else { queue[source.id, candidate.id] = entry; return nil }
+        guard now.timeIntervalSince(entry.stampSeenAt!) >= settleTime, entry.retryAt.map({ now >= $0 }) ?? true else {
+            queue[source.id, candidate.id] = entry; return nil
+        }
         let meeting: ImportedMeeting
-        do { meeting = try source.meeting(candidate.id) }
-        catch MeetingSourceError.unreadable(let detail) {
-            // Possibly mid-write: try again on the next pass.
-            entry.detail = detail; entry.stampSeenAt = nil
+        do { meeting = try source.meeting(candidate.id, stamp: entry.transcriptStamp) }
+        catch MeetingSourceError.notFound { queue[source.id, candidate.id] = nil; return nil }
+        catch {
+            // Changed, possibly mid-write, or briefly unreadable: settle again from the start.
+            entry.detail = "Waiting for the transcript to settle."; entry.stampSeenAt = nil; entry.transcriptStamp = nil
+            queue[source.id, candidate.id] = entry
+            throw error
+        }
+        guard meeting.sourceText.utf8.count <= Self.maxSourceBytes else {
+            // It will never fit in a note: say so instead of trying forever.
+            entry.state = .failed; entry.detail = "Too long to import."
             queue[source.id, candidate.id] = entry
             return nil
         }
-        catch MeetingSourceError.notFound { queue[source.id, candidate.id] = nil; return nil }
         do {
-            let note = try createNote(meeting)
-            entry.state = .imported; entry.noteID = note.id; entry.detail = nil
+            var note: (id: UUID, isNew: Bool)?
+            let save = { note = try self.createNote(meeting) }
+            if let gate { guard try gate(save) else { return nil } } else { try save() }
+            entry.state = .imported; entry.noteID = note?.id; entry.detail = nil; entry.failures = nil; entry.retryAt = nil
             entry.transcriptFingerprint = meeting.transcriptFingerprint; entry.speakerFingerprint = meeting.speakerFingerprint
             queue[source.id, candidate.id] = entry
-            return note.isNew ? Imported(noteID: note.id, title: meeting.title) : nil
+            guard let note, note.isNew else { return nil }
+            return Imported(noteID: note.id, title: meeting.title)
         } catch {
-            entry.state = .failed; entry.detail = error.localizedDescription
+            // Maybe a full or busy disk: wait and try again, longer each time, up to an hour.
+            let failures = (entry.failures ?? 0) + 1
+            entry.failures = failures
+            entry.retryAt = now.addingTimeInterval(min(3600, 30 * pow(2, Double(failures - 1))))
+            entry.detail = "Couldn’t save the note. Trying again later."
             queue[source.id, candidate.id] = entry
-            return nil
+            throw MeetingSourceError.unreadable("a note couldn’t be saved. Note Ferry will try again.")
         }
     }
 }

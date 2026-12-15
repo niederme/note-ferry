@@ -85,7 +85,7 @@ extension CoreTests {
         check(listed["no-file"]?.waitingFor != nil, "A meeting without a refined transcript was ready")
         check(listed["gone"]?.isDeleted == true, "A deleted meeting wasn't flagged")
 
-        let meeting = try source.meeting("ready")
+        let meeting = try source.meeting("ready", stamp: source.stamp("ready"))
         check(meeting.speaker("1").name == "Guess Name" && meeting.speaker("1").origin == "llm", "A guessed name wasn't used")
         check(meeting.speaker("2").name == "Leo Park" && meeting.speaker("2").origin == "user", "The person's own correction didn't win over a guess")
         check(meeting.speaker("3").name == nil && meeting.speaker("3").label == "Speaker 3", "An unnamed speaker got a name")
@@ -101,11 +101,36 @@ extension CoreTests {
 
         // A note made days ahead of a calendar meeting takes the calendar start.
         try wispr.add("ahead", created: "2026-12-11 08:00:00.000 -05:00", endedMs: nine + hour, recordedMs: hour, calendarMs: nine, lines: talk)
-        let ahead = try source.meeting("ahead")
+        let ahead = try source.meeting("ahead", stamp: source.stamp("ahead"))
         check(ahead.startedAt == since && ahead.dateSource.contains("calendar"), "A note made ahead of its meeting took the wrong date")
+        // The read rechecks: a resume committed after the listing, or a replaced file, isn't read.
+        try wispr.add("racing", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour, lines: talk)
+        let racingStamp = source.stamp("racing")
+        try wispr.exec("UPDATE Meetings SET latestRecordingStopSeq = 2 WHERE id = 'racing';")
+        rejects({ _ = try source.meeting("racing", stamp: racingStamp) }, "A meeting resumed after it was listed was read")
+        try wispr.exec("UPDATE Meetings SET latestRecordingStopSeq = 1 WHERE id = 'racing';")
+        try wispr.write("racing", Array(talk.prefix(2)))
+        rejects({ _ = try source.meeting("racing", stamp: racingStamp) }, "A transcript replaced after it settled was read")
+        check((try? source.meeting("racing", stamp: source.stamp("racing"))) != nil, "A settled transcript couldn't be read")
+        check(WisprFlowSource.waitingFor(["finalized": Int64(1), "latestRecordingStopSeq": Int64(1)]) != nil, "An unknown refined-through counted as finished")
+        try wispr.add("racing", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour, deleted: true)
+
+        // The context always fits Summarize's limit, naming whole speakers only.
+        var crowd = meeting
+        crowd.title = String(repeating: "Quarterly planning ", count: 15)
+        crowd.speakers = (1...12).map { MeetingSpeaker(id: "\($0)", name: "Speaker Number \($0) " + String(repeating: "Longname", count: 8)) }
+        crowd.segments = (1...12).map { MeetingSegment(speaker: "\($0)", text: "Hello.") }
+        check((try? SummaryContext.validate(crowd.context)) != nil && crowd.context.hasSuffix("more.")
+              && crowd.speakers.filter { crowd.context.contains($0.name!) }.count >= 1, "A long attendee list broke the context limit: \(crowd.context.count)")
+        check(MeetingImporter.maxSourceBytes == LibraryStore.maxTextBytes, "The importer's size limit doesn't match the library's")
+        var invited = meeting
+        invited.invitees = ["  priya raman ", "Priya Raman", "leo park", "", "Sam Lee", "Ana Ruiz"]
+        check(invited.speakerQuestions.first?.options == ["priya raman", "Sam Lee", "Ana Ruiz"], "Invitee options weren't trimmed and deduped: \(invited.speakerQuestions.first?.options ?? [])")
+
         try wispr.write("broken", [FakeWispr.segment(1, "Hello"), "{\"text\": \"cut off"])
         try wispr.add("broken", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour)
-        rejects({ _ = try source.meeting("broken") }, "A half-written transcript was read")
+        rejects({ _ = try source.meeting("broken", stamp: source.stamp("broken")) }, "A half-written transcript was read")
+        try wispr.add("broken", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour, deleted: true)
 
         // The importer, with a real library.
         let (store, folder) = try temporaryLibrary()
@@ -115,11 +140,11 @@ extension CoreTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = MeetingSourceSettings(defaults: defaults)
         let queueURL = folder.appendingPathComponent("meeting-imports.json")
+        var failNextSave = false
         func importer(_ queue: MeetingQueue) -> MeetingImporter {
             MeetingImporter(sources: [source], settings: settings, queue: queue, settleTime: 20) { meeting in
-                let made = try store.importMeeting(source: meeting.source, id: meeting.id, text: meeting.sourceText, context: meeting.context,
-                                                   date: meeting.startedAt, dateSource: meeting.dateSource, questions: meeting.speakerQuestions, provider: .claude)
-                return (made.note.id, made.isNew)
+                if failNextSave { failNextSave = false; throw AppError.message("The disk is full.") }
+                return try store.importMeeting(meeting, provider: .claude)
             }
         }
         let first = importer(MeetingQueue(url: queueURL))
@@ -178,6 +203,42 @@ extension CoreTests {
               "Turning the source off kept waiting meetings or forgot imported ones")
         check(forgetful.reconcile(now: start.addingTimeInterval(500)).isEmpty, "A source turned off kept importing")
 
+        // Imports turned off mid-pass save nothing, and the meeting imports once they're back on.
+        settings.setEnabled(WisprFlowSource.sourceID, true, now: since)
+        try wispr.add("gated", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + 2 * hour, lines: talk)
+        _ = forgetful.reconcile(now: start.addingTimeInterval(700))
+        let gatedNone = forgetful.reconcile(now: start.addingTimeInterval(730), gate: { _ in false }).isEmpty
+        let gatedSaved = try store.notes(in: .all).contains { $0.importID == "gated" }
+        check(gatedNone && !gatedSaved, "A pass stopped before saving still made a note")
+        check(forgetful.reconcile(now: start.addingTimeInterval(760), gate: { save in try save(); return true }).count == 1, "The meeting wasn't imported once allowed")
+
+        // A failed save is tried again later instead of dropped.
+        try wispr.add("retry", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + 2 * hour, lines: talk)
+        _ = forgetful.reconcile(now: start.addingTimeInterval(800))
+        failNextSave = true
+        check(forgetful.reconcile(now: start.addingTimeInterval(830)).isEmpty && forgetful.queue[WisprFlowSource.sourceID, "retry"]?.state == .waiting
+              && forgetful.lastError[WisprFlowSource.sourceID] != nil, "A failed save wasn't kept to retry and reported")
+        check(forgetful.reconcile(now: start.addingTimeInterval(840)).isEmpty, "A failed save was retried without waiting")
+        let retried = forgetful.reconcile(now: start.addingTimeInterval(870))
+        check(retried.count == 1 && forgetful.lastError[WisprFlowSource.sourceID] == nil,
+              "A failed save wasn't retried once the disk recovered")
+
+        // A meeting whose note was deleted for good never comes back, even with the queue lost.
+        let retryID = try XCTUnwrapNote(store, [], meeting: "retry", all: true).id
+        try store.deleteNoteNow(retryID)
+        try FileManager.default.removeItem(at: queueURL)
+        let amnesiac = importer(MeetingQueue(url: queueURL))
+        _ = amnesiac.reconcile(now: start.addingTimeInterval(900))
+        let backAgain = amnesiac.reconcile(now: start.addingTimeInterval(930))
+        let retryNotes = try store.notes(in: .all).filter { $0.importID == "retry" }
+        check(backAgain.isEmpty && retryNotes.isEmpty, "A meeting deleted for good was imported again")
+
+        // History off moves the cutoff, so meetings from while it was off never arrive.
+        settings.moveCutoff(WisprFlowSource.sourceID, to: since.addingTimeInterval(86400))
+        check(settings.enabledSince(WisprFlowSource.sourceID) == since.addingTimeInterval(86400), "The cutoff didn't move")
+        settings.moveCutoff(WisprFlowSource.sourceID, to: since)
+        check(settings.enabledSince(WisprFlowSource.sourceID) == since.addingTimeInterval(86400), "The cutoff moved back")
+
         // A changed format stops imports with a clear error, rather than guessing.
         try wispr.exec("ALTER TABLE Meetings RENAME COLUMN finalized TO isFinal;")
         settings.setEnabled(WisprFlowSource.sourceID, true, now: since)
@@ -185,8 +246,9 @@ extension CoreTests {
         check(forgetful.lastError[WisprFlowSource.sourceID]?.contains("format") == true, "A changed Wispr Flow format wasn't reported")
     }
 
-    static func XCTUnwrapNote(_ store: LibraryStore, _ made: [MeetingImporter.Imported], meeting id: String) throws -> LibraryNote {
-        guard let note = try made.map({ try store.note($0.noteID) }).first(where: { $0.importID == id }) else {
+    static func XCTUnwrapNote(_ store: LibraryStore, _ made: [MeetingImporter.Imported], meeting id: String, all: Bool = false) throws -> LibraryNote {
+        let notes = all ? try store.notes(in: .all) : try made.map { try store.note($0.noteID) }
+        guard let note = notes.first(where: { $0.importID == id }) else {
             fatalError("No note was imported for \(id)")
         }
         return note

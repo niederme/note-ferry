@@ -112,6 +112,8 @@ enum LibraryError: LocalizedError, Equatable {
     case sourceNoLongerKept
     case nothingToFormat
     case tooLarge
+    /// A meeting imported before whose note was deleted for good.
+    case importedBefore
     case sourceChangedSinceSummary
 
     var errorDescription: String? {
@@ -123,6 +125,7 @@ enum LibraryError: LocalizedError, Equatable {
         case .sourceNoLongerKept: return "Source no longer kept. Paste a new source to summarize again."
         case .nothingToFormat: return "There’s no source to format."
         case .tooLarge: return "This text is larger than 400 KB. Nothing was saved."
+        case .importedBefore: return "This meeting was imported before and its note was deleted."
         case .sourceChangedSinceSummary: return "The source changed after that summary, so it can’t be undone. Nothing was changed."
         }
     }
@@ -339,8 +342,18 @@ final class LibraryStore {
             request.predicate = NSPredicate(format: "importSource == %@ AND importID == %@", source, importID)
             request.fetchLimit = 1
             if let existing = try self.context.fetch(request).first { return (try self.snapshot(existing), false) }
+            // Imported before and deleted for good: it stays deleted.
+            let key = "\(source)/\(importID)"
+            let receipts = NSFetchRequest<NSManagedObject>(entityName: "ImportReceipt")
+            receipts.predicate = NSPredicate(format: "importKey == %@", key)
+            receipts.fetchLimit = 1
+            if try self.context.fetch(receipts).first != nil { throw LibraryError.importedBefore }
             let note = NSEntityDescription.insertNewObject(forEntityName: "Note", into: self.context)
             let noteID = UUID(), sourceRevision = UUID()
+            let receipt = NSEntityDescription.insertNewObject(forEntityName: "ImportReceipt", into: self.context)
+            receipt.setValue(key, forKey: "importKey")
+            receipt.setValue(noteID, forKey: "noteID")
+            receipt.setValue(now, forKey: "createdAt")
             note.setValue(noteID, forKey: "id")
             note.setValue(now, forKey: "createdAt")
             note.setValue(date, forKey: "sortDate")
@@ -997,5 +1010,19 @@ final class LibraryStore {
     private static func decodeIDs(_ json: String?) -> [UUID] {
         guard let data = json?.data(using: .utf8) else { return [] }
         return (try? JSONDecoder().decode([UUID].self, from: data)) ?? []
+    }
+}
+
+extension LibraryStore {
+    /// Makes the note for a finished meeting (S41), or finds the one made before. Nil when the
+    /// meeting's note was deleted for good, so it isn't imported again.
+    func importMeeting(_ meeting: ImportedMeeting, provider: SummaryProvider) throws -> (id: UUID, isNew: Bool)? {
+        do {
+            let made = try importMeeting(source: meeting.source, id: meeting.id, text: meeting.sourceText, context: meeting.context,
+                                         date: meeting.startedAt, dateSource: meeting.dateSource, questions: meeting.speakerQuestions, provider: provider)
+            return (made.note.id, made.isNew)
+        } catch LibraryError.importedBefore {
+            return nil
+        }
     }
 }

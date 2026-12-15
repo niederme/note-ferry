@@ -96,7 +96,8 @@ With **Keep note history** on, turn on **Wispr Flow** under **Settings → Meeti
 - Speakers keep the names Wispr Flow gave them; names you corrected in Wispr Flow win over its guesses. When it couldn't name someone who spoke a fair amount, the note opens on a question asking who they are, with names from the calendar invitation as suggestions. Imported meetings always get questions before summarizing, whatever the interview setting.
 - The note's date is when the recording started. **Details** shows Wispr Flow as where the note came from.
 - A notification says when a meeting is ready to summarize. Turn off **Show meeting titles in notifications** to leave the title out. Notifications never include the transcript or names.
-- Nothing goes to a summarizer until you choose **Summarize**. The same meeting never becomes two notes, even after quitting or turning the switch off and on.
+- Nothing goes to a summarizer until you choose **Summarize**. The same meeting never becomes two notes, even after quitting or turning the switch off and on, and a meeting whose note you delete for good isn't imported again.
+- While **Keep note history** is off, meetings aren't imported, and meetings that end then aren't brought in later. A meeting that's too long for a note is listed under the switch instead.
 - Note Ferry checks when it opens, when the Mac wakes, shortly after Wispr Flow writes a transcript, and once a minute. While Note Ferry is quit nothing is imported; it catches up next time it opens.
 
 ## Working with summaries

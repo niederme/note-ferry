@@ -17,8 +17,14 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
     private var importer: MeetingImporter?
     private var timer: Timer?
     private var folderWatch: DispatchSourceFileSystemObject?
-    private var pendingCheck: DispatchWorkItem?
+    private var nudgeCheck: DispatchWorkItem?
+    private var settleCheck: DispatchWorkItem?
     private var wakeObserver: NSObjectProtocol?
+    /// Bumped when imports stop. A pass begun before then saves and announces nothing, and the
+    /// lock makes a save and a stop take turns, so nothing is saved once `stop()` returns.
+    private let lifetime = NSLock()
+    private var generation = 0
+    private var problems: [String: String] = [:]
 
     init(settings: MeetingSourceSettings = .shared, wispr: WisprFlowSource = WisprFlowSource()) {
         self.settings = settings; self.wispr = wispr
@@ -29,20 +35,24 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
         try? LibraryStore.defaultDirectory().deletingLastPathComponent().appendingPathComponent("meeting-imports.json")
     }
 
-    /// The last problem reading a source, to show in Settings.
-    var lastError: String? { work.sync { importer?.lastError[WisprFlowSource.sourceID] } }
+    /// The last problem reading a source, to show in Settings. Never waits on a pass in progress.
+    var lastError: String? { lifetime.withLock { problems[WisprFlowSource.sourceID] } }
 
     /// Starts or stops watching to match the settings. Safe to call again at any time.
     func update(store: LibraryStore?) {
-        let wanted = store != nil && settings.isEnabled(WisprFlowSource.sourceID)
-        guard wanted, let store, let queueURL = Self.queueURL else { stop(); return }
+        guard let store else {
+            // History is off: meetings that end meanwhile are never imported, even once it's back.
+            if importer != nil || settings.isEnabled(WisprFlowSource.sourceID) {
+                settings.moveCutoff(WisprFlowSource.sourceID, to: Date())
+                dropWaiting(source: WisprFlowSource.sourceID)
+            }
+            stop(); return
+        }
+        guard settings.isEnabled(WisprFlowSource.sourceID), let queueURL = Self.queueURL else { stop(); return }
         if importer == nil {
             let provider = self.provider
             importer = MeetingImporter(sources: [wispr], settings: settings, queue: MeetingQueue(url: queueURL)) { meeting in
-                let made = try store.importMeeting(source: meeting.source, id: meeting.id, text: meeting.sourceText, context: meeting.context,
-                                                   date: meeting.startedAt, dateSource: meeting.dateSource,
-                                                   questions: meeting.speakerQuestions, provider: provider())
-                return (made.note.id, made.isNew)
+                try store.importMeeting(meeting, provider: provider())
             }
             timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.check() }
             wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -57,10 +67,12 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
     func stop() {
         timer?.invalidate(); timer = nil
         folderWatch?.cancel(); folderWatch = nil
-        pendingCheck?.cancel(); pendingCheck = nil
+        nudgeCheck?.cancel(); nudgeCheck = nil
+        settleCheck?.cancel(); settleCheck = nil
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         wakeObserver = nil
-        work.sync { importer = nil }
+        importer = nil
+        lifetime.withLock { generation += 1; problems = [:] }
     }
 
     /// A switch was turned off: forget its waiting meetings. Meetings already imported stay
@@ -87,20 +99,42 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func checkSoon() {
-        pendingCheck?.cancel()
-        let item = DispatchWorkItem { [weak self] in self?.check() }
-        pendingCheck = item
+        nudgeCheck?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.nudgeCheck = nil; self?.check() }
+        nudgeCheck = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: item)
     }
 
     func check() {
+        guard let importer else { return }
+        let started = lifetime.withLock { generation }
         work.async { [weak self] in
-            guard let self, let importer = self.importer else { return }
-            let made = importer.reconcile()
+            guard let self else { return }
+            guard self.lifetime.withLock({ self.generation == started }) else { return }
+            // Each save holds the lock, so it either finishes before a stop or doesn't happen.
+            let made = importer.reconcile(gate: { save in
+                try self.lifetime.withLock {
+                    guard self.generation == started else { return false }
+                    try save()
+                    return true
+                }
+            })
+            let problem = importer.lastError[WisprFlowSource.sourceID]
+            let current = self.lifetime.withLock {
+                guard self.generation == started else { return false }
+                self.problems[WisprFlowSource.sourceID] = problem
+                return true
+            }
+            guard current else { return }
             // The transcript must settle first, so look again once it has had time to.
-            let settling = importer.queue.entries.values.contains { $0.state == .waiting && $0.stampSeenAt != nil }
+            let now = Date()
+            let next = importer.queue.entries.values.compactMap { entry -> TimeInterval? in
+                guard entry.state == .waiting, let seen = entry.stampSeenAt else { return nil }
+                return max(seen.addingTimeInterval(importer.settleTime), entry.retryAt ?? .distantPast).timeIntervalSince(now)
+            }.min()
             DispatchQueue.main.async {
-                if settling { self.checkAfter(importer.settleTime + 2) }
+                guard self.lifetime.withLock({ self.generation == started }) else { return }
+                if let next, next < 60 { self.checkAfter(max(1, next + 1)) }
                 guard !made.isEmpty else { return }
                 self.onImported?()
                 for note in made { self.notify(note) }
@@ -109,9 +143,9 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func checkAfter(_ seconds: TimeInterval) {
-        guard pendingCheck == nil || pendingCheck!.isCancelled else { return }
-        let item = DispatchWorkItem { [weak self] in self?.pendingCheck = nil; self?.check() }
-        pendingCheck = item
+        guard settleCheck == nil else { return }
+        let item = DispatchWorkItem { [weak self] in self?.settleCheck = nil; self?.check() }
+        settleCheck = item
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
 
@@ -138,7 +172,9 @@ final class MeetingImportService: NSObject, UNUserNotificationCenterDelegate {
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let text = response.notification.request.content.userInfo["noteID"] as? String, let id = UUID(uuidString: text) {
+        // Only while imports are running: with history off there's no note to open, and opening
+        // one would clear the plain editor.
+        if importer != nil, let text = response.notification.request.content.userInfo["noteID"] as? String, let id = UUID(uuidString: text) {
             DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true); self.onOpenNote?(id) }
         }
         completionHandler()
@@ -149,7 +185,8 @@ extension AppDelegate {
     /// Starts or stops meeting imports to match history and the Meeting sources switches.
     func applyMeetingSources() {
         meetingImports.onOpenNote = { [weak self] id in
-            guard let self else { return }
+            // The note has to still be there, with history on: otherwise opening it would clear the editor.
+            guard let self, let store = self.libraryStore, (try? store.note(id)) != nil else { return }
             self.window.makeKeyAndOrderFront(nil)
             self.openNote(id)
         }

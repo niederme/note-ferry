@@ -27,7 +27,7 @@ extension CoreTests {
         let library = Set(model.entities(forConfigurationName: LibraryModel.libraryConfiguration)?.compactMap(\.name) ?? [])
         let device = Set(model.entities(forConfigurationName: LibraryModel.deviceConfiguration)?.compactMap(\.name) ?? [])
         check(library == ["Note", "Folder", "AppleNotesExport"], "Synced configuration holds the wrong entities")
-        check(device == ["SourceRecord", "AppleNoteLink"], "Sources and Apple Notes links must stay in the device-only store")
+        check(device == ["SourceRecord", "AppleNoteLink", "ImportReceipt"], "Sources and Apple Notes links must stay in the device-only store")
         for entity in model.entities {
             check(entity.uniquenessConstraints.isEmpty, "\(entity.name ?? "") has a uniqueness constraint, which CloudKit can't sync")
             for attribute in entity.attributesByName.values {
