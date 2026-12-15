@@ -1141,6 +1141,36 @@ verify(app.updateSourceButton.isHidden, "Update Source showed on a note Wispr Fl
 app.library!.open(imported.note.id)
 verify(!app.updateSourceButton.isHidden && app.updateSourceButton.isEnabled && app.detail.stringValue.contains("newer transcript"),
        "A revised meeting didn't offer Update Source")
+// Update Source on an edited source asks first, bound to that note: switching notes before
+// answering cancels it, so another note is never replaced without its own question.
+let otherNoteID = try store.createNote().id
+try store.saveSource(otherNoteID, text: "Another note.", context: "")
+var updates: [(UUID, String, Bool)] = []
+var askedToReplace: ((Bool) -> Void)?
+app.sourceRevisionToken = { $0 == imported.note.id ? "rev-1" : nil }
+app.applySourceUpdate = { id, token, replacing in
+    updates.append((id, token, replacing))
+    if !replacing { throw LibraryError.sourceEditedSinceImport }
+}
+app.confirmReplaceSource = { _, done in askedToReplace = done }
+app.updateSourceAction()
+verify(updates.count == 1 && updates[0].0 == imported.note.id && !updates[0].2 && askedToReplace != nil, "An edited source wasn't asked about")
+app.library!.open(otherNoteID)
+askedToReplace?(true)
+verify(updates.count == 1 && app.currentNoteID == otherNoteID, "Answering after switching notes updated a note")
+app.library!.open(imported.note.id)
+askedToReplace = nil
+app.updateSourceAction()
+app.sourceRevisionToken = { $0 == imported.note.id ? "rev-2" : nil }
+askedToReplace?(true)
+verify(updates.count == 2, "A revision that changed while asking was applied")
+app.sourceRevisionToken = { $0 == imported.note.id ? "rev-2" : nil }
+askedToReplace = nil
+app.updateSourceAction()
+askedToReplace?(true)
+verify(updates.count == 4 && updates[3] == (imported.note.id, "rev-2", true) && app.detail.stringValue.contains("Source updated"),
+       "Confirming Update Source didn't replace the source")
+app.confirmReplaceSource = AppDelegate.confirmReplaceSource
 app.noteHasRevision = { _ in false }
 app.library!.open(firstID)
 // And an answer changed in Context on a note with no summary yet.

@@ -496,13 +496,12 @@ struct MeetingQueueEntry: Codable, Equatable {
     var revisionKey: String?
     var revisionSeenKey: String?
     var revisionSeenAt: Date?
-    /// Fingerprints of a revised transcript waiting for Update Source.
-    var pendingTranscriptFingerprint: String?
-    var pendingSpeakerFingerprint: String?
+    /// The fingerprint of a revised source waiting for Update Source: what the note would get.
+    var pendingSourceFingerprint: String?
     /// The source and context as imported, to tell whether the person has edited them since.
     var sourceFingerprint: String?
     var contextFingerprint: String?
-    var hasPendingRevision: Bool { pendingTranscriptFingerprint != nil }
+    var hasPendingRevision: Bool { pendingSourceFingerprint != nil }
 }
 
 /// The queue, saved as a small JSON file so it survives quitting.
@@ -684,15 +683,16 @@ final class MeetingImporter {
     }
 
     /// Watches an imported meeting for a revised transcript or new speaker names. A change has to
-    /// hold for `settleTime`, then the meeting is read and compared by fingerprint, so an edit
-    /// elsewhere in the row (Wispr Flow's own notes) doesn't count. Matched by meeting id only.
+    /// hold for `settleTime`, then the meeting is read and compared with what the note got, so an
+    /// edit elsewhere in the row (a title, Wispr Flow's own notes) doesn't count. Matched by meeting
+    /// id only, and only for two weeks after the meeting; a revision already offered stays offered.
     private func watchRevision(_ source: MeetingSource, _ candidate: MeetingCandidate, _ entry: inout MeetingQueueEntry, now: Date) throws {
         defer { queue[source.id, candidate.id] = entry }
-        guard entry.noteID != nil, !candidate.isDeleted, candidate.waitingFor == nil else { entry.revisionSeenAt = nil; return }
+        guard entry.noteID != nil, !candidate.isDeleted, candidate.waitingFor == nil,
+              candidate.endedAt >= now.addingTimeInterval(-Self.revisionWindow) else { entry.revisionSeenAt = nil; return }
         let key = Self.revisionKey(candidate)
-        // Imported before revisions were watched: start from what's there now.
-        guard let known = entry.revisionKey else { entry.revisionKey = key; return }
-        guard key != known else { entry.revisionSeenKey = nil; entry.revisionSeenAt = nil; return }
+        // Imported before revisions were watched: no key yet, so the first settled look compares.
+        guard key != entry.revisionKey else { entry.revisionSeenKey = nil; entry.revisionSeenAt = nil; return }
         guard entry.revisionSeenKey == key, let seen = entry.revisionSeenAt else {
             entry.revisionSeenKey = key; entry.revisionSeenAt = now; return
         }
@@ -702,11 +702,17 @@ final class MeetingImporter {
         catch MeetingSourceError.notFound { entry.revisionSeenAt = nil; return }
         catch { entry.revisionSeenKey = nil; entry.revisionSeenAt = nil; throw error }
         entry.revisionKey = key; entry.revisionSeenKey = nil; entry.revisionSeenAt = nil
-        let same = meeting.transcriptFingerprint == entry.transcriptFingerprint && meeting.speakerFingerprint == entry.speakerFingerprint
-        if same { entry.pendingTranscriptFingerprint = nil; entry.pendingSpeakerFingerprint = nil; return }
-        let wasPending = entry.pendingTranscriptFingerprint == meeting.transcriptFingerprint && entry.pendingSpeakerFingerprint == meeting.speakerFingerprint
-        entry.pendingTranscriptFingerprint = meeting.transcriptFingerprint; entry.pendingSpeakerFingerprint = meeting.speakerFingerprint
-        if !wasPending, let noteID = entry.noteID { revised.append(Imported(noteID: noteID, title: meeting.title)) }
+        let incoming = ImportedMeeting.fingerprint([meeting.sourceText])
+        let same: Bool
+        if let imported = entry.sourceFingerprint { same = incoming == imported }
+        else {
+            // Imported before source fingerprints were kept: compare what was kept then.
+            same = meeting.transcriptFingerprint == entry.transcriptFingerprint && meeting.speakerFingerprint == entry.speakerFingerprint
+            if same { entry.sourceFingerprint = incoming; entry.contextFingerprint = ImportedMeeting.fingerprint([meeting.context]) }
+        }
+        if same { entry.pendingSourceFingerprint = nil; return }
+        if entry.pendingSourceFingerprint != incoming, let noteID = entry.noteID { revised.append(Imported(noteID: noteID, title: meeting.title)) }
+        entry.pendingSourceFingerprint = incoming
     }
 
     /// The imported meeting behind a note, if Wispr Flow has revised it since.
@@ -718,18 +724,31 @@ final class MeetingImporter {
         return nil
     }
 
-    /// Update Source: reads the revised meeting again and hands it to `apply`, which replaces the
-    /// note's source. The summary isn't touched. Afterwards the revision counts as seen.
-    func applyRevision(source sourceID: String, id: String, apply: (ImportedMeeting, _ entry: MeetingQueueEntry) throws -> Void) throws {
-        guard let source = sources.first(where: { $0.id == sourceID }), var entry = queue[sourceID, id], entry.hasPendingRevision else { return }
+    /// The revision a note's Update Source would apply, to confirm against later.
+    func pendingToken(noteID: UUID) -> String? {
+        queue.entries.values.first { $0.noteID == noteID && $0.hasPendingRevision }?.pendingSourceFingerprint
+    }
+
+    /// Update Source: reads the meeting again and hands it to `apply`, which replaces the note's
+    /// source, only if it's still the revision that was offered (`token`). A newer or reverted
+    /// one clears the offer and throws `.changed`: it's offered again once it settles.
+    func applyRevision(source sourceID: String, id: String, token: String, apply: (ImportedMeeting, _ entry: MeetingQueueEntry) throws -> Void) throws {
+        guard let source = sources.first(where: { $0.id == sourceID }), var entry = queue[sourceID, id],
+              entry.pendingSourceFingerprint == token else { throw MeetingSourceError.changed }
         guard let stamp = source.stamp(id) else { throw MeetingSourceError.notFound }
         let meeting = try source.meeting(id, stamp: stamp)
+        guard ImportedMeeting.fingerprint([meeting.sourceText]) == token else {
+            entry.pendingSourceFingerprint = nil; entry.revisionKey = nil
+            queue[sourceID, id] = entry
+            try? queue.save()
+            throw MeetingSourceError.changed
+        }
         try apply(meeting, entry)
         entry.transcriptStamp = stamp
         entry.transcriptFingerprint = meeting.transcriptFingerprint; entry.speakerFingerprint = meeting.speakerFingerprint
-        entry.sourceFingerprint = ImportedMeeting.fingerprint([meeting.sourceText])
+        entry.sourceFingerprint = token
         entry.contextFingerprint = ImportedMeeting.fingerprint([meeting.context])
-        entry.pendingTranscriptFingerprint = nil; entry.pendingSpeakerFingerprint = nil
+        entry.pendingSourceFingerprint = nil
         queue[sourceID, id] = entry
         try? queue.save()
     }

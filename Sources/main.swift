@@ -152,6 +152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     let meetingImports = MeetingImportService()
     /// Whether Wispr Flow revised a note's meeting (S42). Replaced in UI tests.
     lazy var noteHasRevision: (UUID) -> Bool = { [meetingImports] in meetingImports.hasRevision($0) }
+    lazy var sourceRevisionToken: (UUID) -> String? = { [meetingImports] in meetingImports.revisionToken($0) }
+    lazy var applySourceUpdate: (UUID, String, Bool) throws -> Void = { [meetingImports] in
+        try meetingImports.updateSource($0, token: $1, replacingEdits: $2)
+    }
     var makeLibraryStore: () throws -> LibraryStore = { try LibraryStore(directory: LibraryStore.defaultDirectory()) }
     var libraryExists: () -> Bool = {
         (try? LibraryStore.defaultDirectory()).map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Library.sqlite").path) } ?? false

@@ -265,38 +265,94 @@ extension CoreTests {
         let watched = try XCTUnwrapNote(store, [], meeting: "ready", all: true)
         try store.saveBody(watched.id, markdown: "# Summary\n\nShip in March.")
         let rev = offAt.addingTimeInterval(2000)
+        // Imported by the S41 build: no revision key or source fingerprint yet.
+        if var legacy = forgetful.queue[WisprFlowSource.sourceID, "ready"] {
+            legacy.revisionKey = nil; legacy.sourceFingerprint = nil; legacy.contextFingerprint = nil
+            forgetful.queue[WisprFlowSource.sourceID, "ready"] = legacy
+        }
         try wispr.exec("UPDATE Meetings SET title = 'Renamed sync', modifiedAt = '2026-12-14 13:00:00.000 -05:00' WHERE id = 'ready';")
         _ = forgetful.reconcile(now: rev)
         _ = forgetful.reconcile(now: rev.addingTimeInterval(30))
         check(forgetful.revised.isEmpty && forgetful.pendingRevision(noteID: watched.id) == nil, "A title change alone counted as a revised transcript")
+        check(forgetful.queue[WisprFlowSource.sourceID, "ready"]?.sourceFingerprint != nil, "An S41 import didn't get a baseline on its first look")
+        // Who named a speaker, with the same name, isn't a revision: the note would get the same text.
+        let reorigined = assignments.replacingOccurrences(of: #""2":{"user":{"name":"Leo Park"},"llm":{"name":"Wrong Guess"}}"#, with: #""2":{"dom":{"name":"Leo Park"}}"#)
+        try wispr.exec("UPDATE Meetings SET speakerAssignments = \(FakeWispr.quote(reorigined)), modifiedAt = '2026-12-14 13:02:00.000 -05:00' WHERE id = 'ready';")
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(40))
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(70))
+        check(forgetful.pendingRevision(noteID: watched.id) == nil, "A change in who named a speaker counted as a revision")
         let renamed = assignments.replacingOccurrences(of: #""3":{"user":null,"llm":null}"#, with: #""3":{"user":{"name":"Priya Raman"}}"#)
-        try wispr.exec("UPDATE Meetings SET speakerAssignments = \(FakeWispr.quote(renamed)), modifiedAt = '2026-12-14 13:05:00.000 -05:00' WHERE id = 'ready';")
+        func setAssignments(_ value: String, _ modified: String) throws {
+            try wispr.exec("UPDATE Meetings SET speakerAssignments = \(FakeWispr.quote(value)), modifiedAt = '\(modified)' WHERE id = 'ready';")
+        }
+        try setAssignments(renamed, "2026-12-14 13:05:00.000 -05:00")
         try wispr.add("ready-twin", title: "Harbor sync", created: "2026-12-14 09:00:00.000 -05:00", endedMs: nine + hour, lines: talk)
-        check(forgetful.reconcile(now: rev.addingTimeInterval(60)).isEmpty && forgetful.revised.isEmpty, "A revision was noticed before it settled")
-        check(forgetful.reconcile(now: rev.addingTimeInterval(65)).isEmpty && forgetful.revised.isEmpty, "A revision was noticed before it settled")
-        _ = forgetful.reconcile(now: rev.addingTimeInterval(90))
+        check(forgetful.reconcile(now: rev.addingTimeInterval(80)).isEmpty && forgetful.revised.isEmpty, "A revision was noticed before it settled")
+        check(forgetful.reconcile(now: rev.addingTimeInterval(85)).isEmpty && forgetful.revised.isEmpty, "A revision was noticed before it settled")
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(110))
         check(forgetful.revised.map(\.noteID) == [watched.id] && forgetful.pendingRevision(noteID: watched.id)?.id == "ready",
               "A renamed speaker in Wispr Flow wasn't noticed for its note")
-        _ = forgetful.reconcile(now: rev.addingTimeInterval(120))
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(140))
         check(forgetful.revised.isEmpty, "The same revision was announced twice")
+        let offered = forgetful.pendingToken(noteID: watched.id)!
+        func update(_ token: String, replacingEdits: Bool, note: UUID? = nil) throws {
+            try forgetful.applyRevision(source: WisprFlowSource.sourceID, id: "ready", token: token) { meeting, entry in
+                try store.updateSource(note ?? watched.id, from: meeting, importedSource: entry.sourceFingerprint,
+                                       importedContext: entry.contextFingerprint, replacingEdits: replacingEdits)
+            }
+        }
+        // Changed again right before Update Source: nothing is written, and the new one is offered once settled.
+        try setAssignments(renamed.replacingOccurrences(of: "Priya Raman", with: "Priya R."), "2026-12-14 13:10:00.000 -05:00")
+        let beforeClick = try store.source(for: watched.id)?.text
+        rejects({ try update(offered, replacingEdits: false) }, "A revision that changed after it was offered was applied")
+        check(try store.source(for: watched.id)?.text == beforeClick && forgetful.pendingRevision(noteID: watched.id) == nil,
+              "A changed revision was written, or still offered")
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(200))
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(230))
+        let newer = forgetful.pendingToken(noteID: watched.id)
+        check(newer != nil && newer != offered, "The newer revision wasn't offered once it settled")
+        // Back to what was imported: the offer goes away.
+        try setAssignments(assignments, "2026-12-14 13:15:00.000 -05:00")
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(260))
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(290))
+        check(forgetful.pendingRevision(noteID: watched.id) == nil, "A revision reverted in Wispr Flow was still offered")
+        try setAssignments(renamed, "2026-12-14 13:20:00.000 -05:00")
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(320))
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(350))
+        let token = forgetful.pendingToken(noteID: watched.id)!
+        // Only the live note for this meeting is updated.
+        let twinID = try store.notes(in: .all).first { $0.importID == "after-on" }!.id
+        rejects({ try update(token, replacingEdits: true, note: twinID) }, "Update Source wrote to another meeting's note")
         // An edited source isn't replaced without asking; a context the person changed is kept.
         let importedText = try store.source(for: watched.id)?.text ?? ""
         try store.saveSource(watched.id, text: importedText + " My note.", context: "My context.")
-        rejects({ try forgetful.applyRevision(source: WisprFlowSource.sourceID, id: "ready") { meeting, entry in
-            try store.updateSource(watched.id, from: meeting, imported: entry, replacingEdits: false)
-        } }, "Update Source replaced an edited source without asking")
+        rejects({ try update(token, replacingEdits: false) }, "Update Source replaced an edited source without asking")
         check(forgetful.pendingRevision(noteID: watched.id) != nil, "A refused update cleared the revision")
-        try forgetful.applyRevision(source: WisprFlowSource.sourceID, id: "ready") { meeting, entry in
-            try store.updateSource(watched.id, from: meeting, imported: entry, replacingEdits: true)
-        }
-        check(try store.note(watched.id).contextText == "My context.", "Update Source replaced context the person wrote")
+        try update(token, replacingEdits: true)
         let updated = try store.note(watched.id)
         let updatedSource = try store.source(for: watched.id)?.text ?? ""
         check(updatedSource.contains("Priya Raman: I'll draft the invite.") && updated.bodyMarkdown.contains("Ship in March."),
               "Update Source didn't bring in the new names, or changed the summary")
+        check(updated.contextText == "My context.", "Update Source replaced context the person wrote")
         check(forgetful.pendingRevision(noteID: watched.id) == nil, "The revision still showed after Update Source")
-        _ = forgetful.reconcile(now: rev.addingTimeInterval(150))
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(380))
         check(forgetful.revised.isEmpty && forgetful.pendingRevision(noteID: watched.id) == nil, "An applied revision came back")
+        // A note in Recently Deleted isn't updated.
+        try setAssignments(assignments, "2026-12-14 13:25:00.000 -05:00")
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(400))
+        _ = forgetful.reconcile(now: rev.addingTimeInterval(430))
+        let lastToken = forgetful.pendingToken(noteID: watched.id)!
+        try store.deleteNote(watched.id)
+        rejects({ try update(lastToken, replacingEdits: true) }, "Update Source changed a note in Recently Deleted")
+        _ = try store.recoverNote(watched.id)
+        // Past two weeks, a meeting isn't watched for new revisions.
+        try setAssignments(renamed, "2026-12-14 13:30:00.000 -05:00")
+        let later = since.addingTimeInterval(15 * 86400)
+        if var entry = forgetful.queue[WisprFlowSource.sourceID, "after-on"] { entry.pendingSourceFingerprint = nil; forgetful.queue[WisprFlowSource.sourceID, "after-on"] = entry }
+        try wispr.exec("UPDATE Meetings SET speakerAssignments = \(FakeWispr.quote(renamed)), modifiedAt = '2026-12-14 13:35:00.000 -05:00' WHERE id = 'after-on';")
+        _ = forgetful.reconcile(now: later)
+        _ = forgetful.reconcile(now: later.addingTimeInterval(30))
+        check(forgetful.pendingRevision(noteID: twinID) == nil, "A meeting older than two weeks was watched for revisions")
 
         // A changed format stops imports with a clear error, rather than guessing.
         try wispr.exec("ALTER TABLE Meetings RENAME COLUMN finalized TO isFinal;")

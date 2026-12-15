@@ -310,6 +310,13 @@ final class LibraryStore {
         guard text.utf8.count <= Self.maxTextBytes, contextText.utf8.count <= Self.maxTextBytes else { throw LibraryError.tooLarge }
         return try write {
             let note = try self.fetchNote(noteID)
+            return try self.writeSource(note, noteID: noteID, text: text, context: contextText, now: now)
+        }
+    }
+
+    /// The body of a source save, inside a write.
+    private func writeSource(_ note: NSManagedObject, noteID: UUID, text: String, context contextText: String, now: Date) throws -> NSManagedObject {
+        do {
             let active = try self.activeSourceObject(for: noteID)
             let oldText = active?.value(forKey: "sourceText") as? String ?? ""
             let oldContext = note.value(forKey: "contextText") as? String ?? ""
@@ -332,6 +339,26 @@ final class LibraryStore {
             }
             self.bumpRevision(note, now: now)
             return note
+        }
+    }
+
+    /// Update Source (S42), checked and saved in one transaction: the note must be the live note
+    /// for this meeting, and its source and context are compared with what was imported right
+    /// before they're replaced. An edited source throws `sourceEditedSinceImport` unless
+    /// `replacingEdits`; an edited context is kept. The summary isn't touched.
+    @discardableResult
+    func updateSource(_ noteID: UUID, from meeting: ImportedMeeting, importedSource: String?, importedContext: String?,
+                      replacingEdits: Bool, now: Date = Date()) throws -> LibraryNote {
+        guard meeting.sourceText.utf8.count <= Self.maxTextBytes, meeting.context.utf8.count <= Self.maxTextBytes else { throw LibraryError.tooLarge }
+        return try write {
+            let note = try self.fetchNote(noteID)
+            guard note.value(forKey: "deletedAt") == nil, note.value(forKey: "importSource") as? String == meeting.source,
+                  note.value(forKey: "importID") as? String == meeting.id else { throw LibraryError.noteNotFound }
+            let current = try self.activeSourceObject(for: noteID)?.value(forKey: "sourceText") as? String
+            if !replacingEdits, let current, ImportedMeeting.fingerprint([current]) != importedSource { throw LibraryError.sourceEditedSinceImport }
+            let context = note.value(forKey: "contextText") as? String ?? ""
+            let keepContext = ImportedMeeting.fingerprint([context]) != importedContext
+            return try self.writeSource(note, noteID: noteID, text: meeting.sourceText, context: keepContext ? context : meeting.context, now: now)
         }
     }
 
@@ -1029,17 +1056,5 @@ extension LibraryStore {
         } catch LibraryError.importedBefore {
             return nil
         }
-    }
-
-    /// Update Source (S42): the revised meeting replaces the note's source. Its context too,
-    /// unless the person edited that. The summary isn't touched. Throws
-    /// `sourceEditedSinceImport` when the source was edited, unless `replacingEdits`.
-    func updateSource(_ noteID: UUID, from meeting: ImportedMeeting, imported entry: MeetingQueueEntry, replacingEdits: Bool) throws {
-        let note = try self.note(noteID)
-        if !replacingEdits, let current = try source(for: noteID)?.text, ImportedMeeting.fingerprint([current]) != entry.sourceFingerprint {
-            throw LibraryError.sourceEditedSinceImport
-        }
-        let keepContext = ImportedMeeting.fingerprint([note.contextText]) != entry.contextFingerprint
-        try saveSource(noteID, text: meeting.sourceText, context: keepContext ? note.contextText : meeting.context)
     }
 }
