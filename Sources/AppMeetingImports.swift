@@ -276,10 +276,10 @@ extension AppDelegate {
     /// While the update runs the note can't be edited, switched or summarized, so it can't
     /// overwrite anything typed meanwhile. The window stays responsive.
     func updateSource(_ id: UUID, token: String, revision: UUID?, replacingEdits: Bool) {
-        beginSourceUpdate(id)
+        let operation = beginSourceUpdate(id)
         applySourceUpdate(id, token, revision, replacingEdits) { [weak self] error in
-            guard let self else { return }
-            self.endSourceUpdate()
+            // Ignored once history was turned off or deleted meanwhile: that note's view is gone.
+            guard let self, self.endSourceUpdate(operation) else { return }
             switch error {
             case LibraryError.sourceEditedSinceImport?:
                 self.confirmReplaceSource(self.window) { [weak self] replace in
@@ -316,17 +316,30 @@ extension AppDelegate {
         alert.beginSheetModal(for: window) { done($0 == .alertSecondButtonReturn) }
     }
 
-    private func beginSourceUpdate(_ id: UUID) {
-        sourceUpdateNoteID = id
-        sourceUpdateEditable = (preview.isEditable, contextEditor.isEditable)
+    /// While an update is out, a sheet covers the window, so no editor, field, toolbar button or
+    /// paste reaches the note, in any view. Editors keep their own state: nothing to restore.
+    private func beginSourceUpdate(_ id: UUID) -> UUID {
+        let operation = UUID()
+        sourceUpdate = (operation, id)
         updateSourceButton.isEnabled = false
-        preview.isEditable = false
-        contextEditor.isEditable = false
+        let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 64), styleMask: [.titled], backing: .buffered, defer: true)
+        let spinner = NSProgressIndicator(frame: NSRect(x: 20, y: 24, width: 16, height: 16))
+        spinner.style = .spinning; spinner.controlSize = .small; spinner.startAnimation(nil)
+        let label = NSTextField(labelWithString: "Updating source from Wispr Flow…")
+        label.frame = NSRect(x: 46, y: 22, width: 236, height: 20)
+        sheet.contentView?.addSubview(spinner); sheet.contentView?.addSubview(label)
+        sourceUpdateSheet = sheet
+        window.beginSheet(sheet)
+        return operation
     }
 
-    private func endSourceUpdate() {
-        sourceUpdateNoteID = nil
-        if let (source, context) = sourceUpdateEditable { preview.isEditable = source; contextEditor.isEditable = context }
-        sourceUpdateEditable = nil
+    /// Ends the update if it's still `operation`. False when history was closed or deleted meanwhile.
+    @discardableResult
+    func endSourceUpdate(_ operation: UUID? = nil) -> Bool {
+        guard let current = sourceUpdate, operation == nil || current.operation == operation else { return false }
+        sourceUpdate = nil
+        if let sheet = sourceUpdateSheet { window.endSheet(sheet) }
+        sourceUpdateSheet = nil
+        return true
     }
 }

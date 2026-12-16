@@ -1154,7 +1154,7 @@ let localRevision = app.openedNote?.revisionID
 app.updateSourceAction()
 verify(updates.count == 1 && updates[0].id == imported.note.id && updates[0].revision == localRevision && !updates[0].replacing,
        "Update Source didn't start for the open note and its version")
-verify(!app.canSwitchNotes && !app.preview.isEditable && !app.contextEditor.isEditable, "The note could be edited or switched while its source was updating")
+verify(!app.canSwitchNotes && app.window.attachedSheet != nil, "The window took input while the note's source was updating")
 app.library!.open(otherNoteID)
 app.updateSourceAction()
 verify(app.currentNoteID == imported.note.id && updates.count == 1, "A second update or a note switch got through mid-update")
@@ -1177,7 +1177,7 @@ askedToReplace?(true)
 verify(updates.count == 4 && updates[3].token == "rev-2" && updates[3].replacing && updates[3].revision == app.openedNote?.revisionID,
        "Confirming Update Source didn't replace the source for that version")
 updates[3].done(nil)
-verify(app.detail.stringValue.contains("Source updated") && app.canSwitchNotes, "A finished update didn't say so or unlock the note")
+verify(app.detail.stringValue.contains("Source updated") && app.canSwitchNotes && app.window.attachedSheet == nil, "A finished update didn't say so or unlock the window")
 app.confirmReplaceSource = AppDelegate.confirmReplaceSource
 app.noteHasRevision = { _ in false }
 app.library!.open(firstID)
@@ -1236,6 +1236,32 @@ app.meetingImports.onOpenNote?(imported.note.id)
 verify(app.preview.string == "Not kept either" && app.library == nil, "Clicking an import notification with history off cleared the editor")
 history.choice = .keep
 app.applyHistorySetting()
+
+// Update Source still out when history goes away: turning history off, or Delete All History,
+// ends it, and its late result changes nothing on screen.
+app.library!.open(imported.note.id)
+app.sourceRevisionToken = { $0 == imported.note.id ? "rev-3" : nil }
+var lateUpdates: [(Error?) -> Void] = []
+app.applySourceUpdate = { _, _, _, _, done in lateUpdates.append(done) }
+app.updateSourceAction()
+verify(lateUpdates.count == 1 && app.window.attachedSheet != nil, "Update Source didn't cover the window while it ran")
+history.choice = .dontKeep
+app.applyHistorySetting()
+verify(app.library == nil && app.window.attachedSheet == nil, "Turning history off during an update left the window covered")
+history.choice = .keep
+app.applyHistorySetting()
+app.library!.open(imported.note.id)
+app.updateSourceAction()
+lateUpdates[0](nil)
+verify(app.window.attachedSheet != nil && !app.detail.stringValue.contains("Source updated"),
+       "A result from before history was turned off ended or reported the newer update")
+app.confirmHistoryCommand = { _, _, _ in true }
+verify(app.runHistoryCommand(.deleteAllHistory) != nil && app.window.attachedSheet == nil && app.currentNoteID == nil,
+       "Delete All History during an update left the note open or the window covered")
+verify(app.preview.string.isEmpty, "Deleted text stayed in the editor")
+lateUpdates[1](LibraryError.sourceEditedSinceImport)
+verify(app.currentNoteID == nil && app.preview.string.isEmpty && !app.detail.stringValue.contains("Source updated"),
+       "A late Update Source result changed the editor after history was deleted")
 
 defaults.removePersistentDomain(forName: suite)
 print("Passed \(libraryChecks) library UI checks. In-memory library; no network, model requests or clipboard writes.")

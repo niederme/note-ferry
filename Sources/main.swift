@@ -156,9 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     lazy var applySourceUpdate: (UUID, String, UUID?, Bool, @escaping (Error?) -> Void) -> Void = { [meetingImports] in
         meetingImports.updateSource($0, token: $1, revision: $2, replacingEdits: $3, completion: $4)
     }
-    /// The note whose source Update Source is replacing right now.
-    var sourceUpdateNoteID: UUID?
-    var sourceUpdateEditable: (Bool, Bool)?
+    /// The Update Source in progress, and the note it's replacing.
+    var sourceUpdate: (operation: UUID, noteID: UUID)?
+    var sourceUpdateNoteID: UUID? { sourceUpdate?.noteID }
+    var sourceUpdateSheet: NSWindow?
     var makeLibraryStore: () throws -> LibraryStore = { try LibraryStore(directory: LibraryStore.defaultDirectory()) }
     var libraryExists: () -> Bool = {
         (try? LibraryStore.defaultDirectory()).map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Library.sqlite").path) } ?? false

@@ -80,6 +80,7 @@ extension AppDelegate {
     @discardableResult
     func closeLibrary() -> Bool {
         guard library != nil else { return true }
+        endSourceUpdate()  // Its result no longer applies to anything on screen.
         guard flushNote() else { return false }
         // Context only exists in the library: leave it for the plain editor first.
         let leavingContext = showingQuestions
@@ -471,6 +472,7 @@ extension AppDelegate {
                 message = count == 1 ? "Deleted 1 discarded source." : "Deleted \(count) discarded sources."
             case .deleteAllHistory:
                 _ = try store.deleteAllHistory()
+                endSourceUpdate()
                 sourceAutosaver?.discard()
                 bodyAutosaver?.discard()
                 summaryUndo = nil
