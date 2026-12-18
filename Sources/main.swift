@@ -160,6 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var sourceUpdate: (operation: UUID, noteID: UUID)?
     var sourceUpdateNoteID: UUID? { sourceUpdate?.noteID }
     var sourceUpdateSheet: NSWindow?
+    /// The "Replace your edited source?" question an update is waiting on, and its note.
+    var sourceConfirm: (operation: UUID, noteID: UUID)?
     var makeLibraryStore: () throws -> LibraryStore = { try LibraryStore(directory: LibraryStore.defaultDirectory()) }
     var libraryExists: () -> Bool = {
         (try? LibraryStore.defaultDirectory()).map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Library.sqlite").path) } ?? false

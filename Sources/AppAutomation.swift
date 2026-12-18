@@ -70,6 +70,10 @@ extension AppDelegate: AutomationHost {
     }
 
     func automationPrepare(noteID: UUID) throws {
+        // Update Source is replacing this note's source: an agent's change waits for it.
+        if noteID == sourceUpdateNoteID || noteID == sourceConfirm?.noteID {
+            throw AutomationError.refused("Note Ferry is updating this note’s source from Wispr Flow. Try again in a moment. Nothing was changed.")
+        }
         guard noteID == currentNoteID else { return }
         guard flushNote() else { throw AutomationError.refused("Note Ferry couldn’t save the person’s own changes to this note, so nothing was changed.") }
     }

@@ -282,8 +282,12 @@ extension AppDelegate {
             guard let self, self.endSourceUpdate(operation) else { return }
             switch error {
             case LibraryError.sourceEditedSinceImport?:
+                // The question is part of the update: history going away dismisses it and retires its answer.
+                let asking = UUID()
+                self.sourceConfirm = (asking, id)
                 self.confirmReplaceSource(self.window) { [weak self] replace in
-                    guard let self else { return }
+                    guard let self, self.sourceConfirm?.operation == asking else { return }
+                    self.sourceConfirm = nil
                     // Only for the note, revision and local version that asked, if none changed meanwhile.
                     guard replace, self.currentNoteID == id, self.sourceUpdateNoteID == nil, self.canSwitchNotes, !self.isRunningSummary,
                           self.flushNote(), self.sourceRevisionToken(id) == token, self.openedNote?.revisionID == revision else {
@@ -336,6 +340,11 @@ extension AppDelegate {
     /// Ends the update if it's still `operation`. False when history was closed or deleted meanwhile.
     @discardableResult
     func endSourceUpdate(_ operation: UUID? = nil) -> Bool {
+        if operation == nil, sourceConfirm != nil {
+            // Teardown: the replace question goes too, and its answer is ignored.
+            sourceConfirm = nil
+            if let sheet = window.attachedSheet, sheet !== sourceUpdateSheet { window.endSheet(sheet, returnCode: .cancel) }
+        }
         guard let current = sourceUpdate, operation == nil || current.operation == operation else { return false }
         sourceUpdate = nil
         if let sheet = sourceUpdateSheet { window.endSheet(sheet) }

@@ -1245,6 +1245,43 @@ var lateUpdates: [(Error?) -> Void] = []
 app.applySourceUpdate = { _, _, _, _, done in lateUpdates.append(done) }
 app.updateSourceAction()
 verify(lateUpdates.count == 1 && app.window.attachedSheet != nil, "Update Source didn't cover the window while it ran")
+// An agent can't change or move that note meanwhile; other notes are unaffected.
+agentClient.setLevel(.allowed, for: .move)
+agentSettings.update(agentClient)
+func agentCall(_ name: String, _ arguments: [String: Any]) throws -> String {
+    let request: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": name, "arguments": arguments]]
+    let response = try JSONSerialization.jsonObject(with: agent.handle(AutomationMCP.encode(request))!) as! [String: Any]
+    let result = response["result"] as? [String: Any]
+    guard result?["isError"] as? Bool == true else { return "ok" }
+    return ((result?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "error"
+}
+let updatingRevision = try store.note(imported.note.id).revisionID!.uuidString
+verify(try agentCall("update_note", ["id": imported.note.id.uuidString, "revision": updatingRevision, "markdown": "# Agent"]).contains("updating this note’s source"),
+       "An agent edited a note while Update Source was replacing its source")
+verify(try agentCall("move_note", ["id": imported.note.id.uuidString, "folder_id": NSNull()]).contains("updating this note’s source"),
+       "An agent moved a note while Update Source was replacing its source")
+verify(try store.note(imported.note.id).revisionID?.uuidString == updatingRevision, "An agent's change reached the updating note")
+let otherSummarized = try store.notes(in: .all).first { $0.id != imported.note.id && $0.hasResult }!
+let elsewhere = try agentCall("update_note", ["id": otherSummarized.id.uuidString, "revision": otherSummarized.revisionID!.uuidString, "markdown": "# Agent edit elsewhere"])
+verify(elsewhere == "ok", "An agent's edit to another note was refused during Update Source: \(elsewhere)")
+// The replace question is part of the update: turning history off retires it, so a late
+// Update Source answer does nothing, even with the same note and offer back after reopening.
+var lateAnswer: ((Bool) -> Void)?
+app.confirmReplaceSource = { _, done in lateAnswer = done }
+lateUpdates[0](LibraryError.sourceEditedSinceImport)
+verify(lateAnswer != nil && app.sourceConfirm != nil, "An edited source wasn't asked about")
+verify(try agentCall("update_note", ["id": imported.note.id.uuidString, "revision": updatingRevision, "markdown": "# Agent"]).contains("updating this note’s source"),
+       "An agent edited a note while its replace question was up")
+history.choice = .dontKeep
+app.applyHistorySetting()
+verify(app.sourceConfirm == nil, "Turning history off left the replace question up")
+history.choice = .keep
+app.applyHistorySetting()
+app.library!.open(imported.note.id)
+lateAnswer?(true)
+verify(lateUpdates.count == 1, "Answering a question from before history was turned off replaced the source")
+app.confirmReplaceSource = AppDelegate.confirmReplaceSource
+app.updateSourceAction()
 history.choice = .dontKeep
 app.applyHistorySetting()
 verify(app.library == nil && app.window.attachedSheet == nil, "Turning history off during an update left the window covered")
@@ -1252,16 +1289,16 @@ history.choice = .keep
 app.applyHistorySetting()
 app.library!.open(imported.note.id)
 app.updateSourceAction()
-lateUpdates[0](nil)
+lateUpdates[1](nil)
 verify(app.window.attachedSheet != nil && !app.detail.stringValue.contains("Source updated"),
        "A result from before history was turned off ended or reported the newer update")
+// Delete All History with the real replace question up: it's dismissed with the note.
+lateUpdates[2](LibraryError.sourceEditedSinceImport)
+verify(app.sourceConfirm != nil && app.window.attachedSheet != nil, "The replace question didn't show")
 app.confirmHistoryCommand = { _, _, _ in true }
-verify(app.runHistoryCommand(.deleteAllHistory) != nil && app.window.attachedSheet == nil && app.currentNoteID == nil,
-       "Delete All History during an update left the note open or the window covered")
-verify(app.preview.string.isEmpty, "Deleted text stayed in the editor")
-lateUpdates[1](LibraryError.sourceEditedSinceImport)
-verify(app.currentNoteID == nil && app.preview.string.isEmpty && !app.detail.stringValue.contains("Source updated"),
-       "A late Update Source result changed the editor after history was deleted")
+verify(app.runHistoryCommand(.deleteAllHistory) != nil && app.window.attachedSheet == nil && app.currentNoteID == nil && app.sourceConfirm == nil,
+       "Delete All History left the replace question up, the note open or the window covered")
+verify(app.preview.string.isEmpty && lateUpdates.count == 3, "Deleted text stayed in the editor, or the dismissed question replaced a source")
 
 defaults.removePersistentDomain(forName: suite)
 print("Passed \(libraryChecks) library UI checks. In-memory library; no network, model requests or clipboard writes.")
