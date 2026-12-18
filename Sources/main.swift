@@ -161,7 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     var sourceUpdateNoteID: UUID? { sourceUpdate?.noteID }
     var sourceUpdateSheet: NSWindow?
     /// The "Replace your edited source?" question an update is waiting on, and its note.
-    var sourceConfirm: (operation: UUID, noteID: UUID)?
+    var sourceConfirm: (operation: UUID, noteID: UUID, dismiss: (() -> Void)?)?
     var makeLibraryStore: () throws -> LibraryStore = { try LibraryStore(directory: LibraryStore.defaultDirectory()) }
     var libraryExists: () -> Bool = {
         (try? LibraryStore.defaultDirectory()).map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Library.sqlite").path) } ?? false
@@ -239,7 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
     let contextPane = ContextPane()
     var contextAutosaver: Autosaver<ContextDraft>?
     var confirmReplaceEdits: (NSWindow, @escaping (Bool) -> Void) -> Void = AppDelegate.confirmReplaceEdits
-    var confirmReplaceSource: (NSWindow, @escaping (Bool) -> Void) -> Void = AppDelegate.confirmReplaceSource
+    var confirmReplaceSource: (NSWindow, @escaping (Bool) -> Void) -> () -> Void = AppDelegate.confirmReplaceSource
     let updateSourceButton = NSButton(title: "Update Source", target: nil, action: nil)
     var askInterviewSourceChanged: () -> InterviewSourceChoice = AppDelegate.askInterviewSourceChanged
     lazy var historyChoiceWindow = HistoryChoiceWindow()

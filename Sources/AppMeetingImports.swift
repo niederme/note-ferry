@@ -284,8 +284,8 @@ extension AppDelegate {
             case LibraryError.sourceEditedSinceImport?:
                 // The question is part of the update: history going away dismisses it and retires its answer.
                 let asking = UUID()
-                self.sourceConfirm = (asking, id)
-                self.confirmReplaceSource(self.window) { [weak self] replace in
+                self.sourceConfirm = (asking, id, nil)
+                let dismiss = self.confirmReplaceSource(self.window) { [weak self] replace in
                     guard let self, self.sourceConfirm?.operation == asking else { return }
                     self.sourceConfirm = nil
                     // Only for the note, revision and local version that asked, if none changed meanwhile.
@@ -295,6 +295,7 @@ extension AppDelegate {
                     }
                     self.updateSource(id, token: token, revision: revision, replacingEdits: true)
                 }
+                if self.sourceConfirm?.operation == asking { self.sourceConfirm?.dismiss = dismiss }
             case MeetingSourceError.changed?, LibraryError.staleRevision?:
                 self.refreshSourceUpdate()
                 if self.currentNoteID == id { self.detail.stringValue = "This transcript or note changed. Nothing was replaced; Update Source comes back once Wispr Flow’s version settles." }
@@ -309,7 +310,8 @@ extension AppDelegate {
         }
     }
 
-    static func confirmReplaceSource(_ window: NSWindow, _ done: @escaping (Bool) -> Void) {
+    /// Asks, and returns how to dismiss this question (and only it) without an answer.
+    static func confirmReplaceSource(_ window: NSWindow, _ done: @escaping (Bool) -> Void) -> () -> Void {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Replace your edited source?"
@@ -318,6 +320,11 @@ extension AppDelegate {
         alert.addButton(withTitle: "Update Source").keyEquivalent = ""
         alert.buttons[0].keyEquivalent = "\r"
         alert.beginSheetModal(for: window) { done($0 == .alertSecondButtonReturn) }
+        return { [weak window, weak alert] in
+            guard let window, let sheet = alert?.window else { return }
+            if sheet.sheetParent === window { window.endSheet(sheet, returnCode: .cancel) }
+            else { sheet.orderOut(nil) }  // Still queued behind another sheet.
+        }
     }
 
     /// While an update is out, a sheet covers the window, so no editor, field, toolbar button or
@@ -342,8 +349,9 @@ extension AppDelegate {
     func endSourceUpdate(_ operation: UUID? = nil) -> Bool {
         if operation == nil, sourceConfirm != nil {
             // Teardown: the replace question goes too, and its answer is ignored.
+            let dismiss = sourceConfirm?.dismiss
             sourceConfirm = nil
-            if let sheet = window.attachedSheet, sheet !== sourceUpdateSheet { window.endSheet(sheet, returnCode: .cancel) }
+            dismiss?()
         }
         guard let current = sourceUpdate, operation == nil || current.operation == operation else { return false }
         sourceUpdate = nil

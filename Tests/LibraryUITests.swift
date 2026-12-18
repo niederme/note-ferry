@@ -1149,7 +1149,7 @@ var updates: [(id: UUID, token: String, revision: UUID?, replacing: Bool, done: 
 var askedToReplace: ((Bool) -> Void)?
 app.sourceRevisionToken = { $0 == imported.note.id ? "rev-1" : nil }
 app.applySourceUpdate = { id, token, revision, replacing, done in updates.append((id, token, revision, replacing, done)) }
-app.confirmReplaceSource = { _, done in askedToReplace = done }
+app.confirmReplaceSource = { _, done in askedToReplace = done; return {} }
 let localRevision = app.openedNote?.revisionID
 app.updateSourceAction()
 verify(updates.count == 1 && updates[0].id == imported.note.id && updates[0].revision == localRevision && !updates[0].replacing,
@@ -1159,11 +1159,11 @@ app.library!.open(otherNoteID)
 app.updateSourceAction()
 verify(app.currentNoteID == imported.note.id && updates.count == 1, "A second update or a note switch got through mid-update")
 updates[0].done(LibraryError.sourceEditedSinceImport)
-verify(app.canSwitchNotes && askedToReplace != nil, "An edited source wasn't asked about, or the note stayed locked")
+verify(!app.canSwitchNotes && askedToReplace != nil, "An edited source wasn't asked about, or notes could switch under the question")
 app.library!.open(otherNoteID)
-askedToReplace?(true)
-verify(updates.count == 1 && app.currentNoteID == otherNoteID, "Answering after switching notes updated a note")
-app.library!.open(imported.note.id)
+verify(app.currentNoteID == imported.note.id, "Notes switched while the replace question was up")
+askedToReplace?(false)
+verify(updates.count == 1 && app.canSwitchNotes, "Cancelling the question updated the source, or left notes locked")
 askedToReplace = nil
 app.updateSourceAction()
 updates[1].done(LibraryError.sourceEditedSinceImport)
@@ -1267,14 +1267,24 @@ verify(elsewhere == "ok", "An agent's edit to another note was refused during Up
 // The replace question is part of the update: turning history off retires it, so a late
 // Update Source answer does nothing, even with the same note and offer back after reopening.
 var lateAnswer: ((Bool) -> Void)?
-app.confirmReplaceSource = { _, done in lateAnswer = done }
+// Teardown dismisses only this question: an unrelated sheet on the window stays.
+var questionDismissed = false
+app.confirmReplaceSource = { _, done in lateAnswer = done; return { questionDismissed = true } }
+let unrelatedSheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 60), styleMask: [.titled], backing: .buffered, defer: true)
 lateUpdates[0](LibraryError.sourceEditedSinceImport)
 verify(lateAnswer != nil && app.sourceConfirm != nil, "An edited source wasn't asked about")
+app.window.beginSheet(unrelatedSheet)
+// While it's asked, a notification for another note can't switch away from the note it's about.
+let askedNote = app.currentNoteID
+app.meetingImports.onOpenNote?(otherNoteID)
+verify(app.currentNoteID == askedNote, "A notification switched notes while the replace question was up")
 verify(try agentCall("update_note", ["id": imported.note.id.uuidString, "revision": updatingRevision, "markdown": "# Agent"]).contains("updating this note’s source"),
        "An agent edited a note while its replace question was up")
 history.choice = .dontKeep
 app.applyHistorySetting()
-verify(app.sourceConfirm == nil, "Turning history off left the replace question up")
+verify(app.sourceConfirm == nil && questionDismissed, "Turning history off left the replace question up")
+verify(app.window.attachedSheet === unrelatedSheet, "Turning history off dismissed an unrelated sheet")
+app.window.endSheet(unrelatedSheet)
 history.choice = .keep
 app.applyHistorySetting()
 app.library!.open(imported.note.id)
