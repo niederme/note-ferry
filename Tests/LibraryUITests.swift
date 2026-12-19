@@ -1328,6 +1328,9 @@ realUpdates[0](LibraryError.sourceEditedSinceImport)  // Ends the progress sheet
 spin()
 let realQuestion = app.window.attachedSheet
 verify(realQuestion is NSPanel && app.sourceConfirm != nil, "The real replace question didn't show")
+// An agent asking to summarize another note can't switch away under the question.
+verify(throws: { try app.automationSummarize(realB, provider: app.selectedProvider) }, "An agent's summarize was accepted while the replace question was up")
+verify(app.currentNoteID == realA && app.window.attachedSheet === realQuestion, "An agent's summarize switched notes under the replace question")
 app.window.endSheet(realQuestion!, returnCode: .cancel)
 spin()
 verify(app.sourceConfirm == nil && app.canSwitchNotes && app.window.attachedSheet == nil, "Ending the real question with Cancel, no click, left notes locked")
