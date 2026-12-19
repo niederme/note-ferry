@@ -322,8 +322,10 @@ extension AppDelegate {
         alert.beginSheetModal(for: window) { done($0 == .alertSecondButtonReturn) }
         return { [weak window, weak alert] in
             guard let window, let sheet = alert?.window else { return }
+            // A question queued behind another sheet is already this window's (sheetParent), and
+            // ending it takes it out of the queue, so it never shows: checked with real sheets.
             if sheet.sheetParent === window { window.endSheet(sheet, returnCode: .cancel) }
-            else { sheet.orderOut(nil) }  // Still queued behind another sheet.
+            else { sheet.orderOut(nil) }
         }
     }
 

@@ -324,7 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             guard let self, self.mode == .result else { return true }
             // Pasting over a note's summary starts a new note; the summary stays in the library.
             if self.library != nil {
-                guard self.flushNote() else { return false }
+                guard self.canSwitchNotes, self.flushNote() else { return false }
                 self.currentNoteID = nil
                 self.summaryUndo = nil
                 self.library?.setOpenNote(nil)

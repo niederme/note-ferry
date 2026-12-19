@@ -1310,6 +1310,45 @@ verify(app.runHistoryCommand(.deleteAllHistory) != nil && app.window.attachedShe
        "Delete All History left the replace question up, the note open or the window covered")
 verify(app.preview.string.isEmpty && lateUpdates.count == 3, "Deleted text stayed in the editor, or the dismissed question replaced a source")
 
+// The real replace question, queued behind an unrelated sheet: History Off retires it, the
+// unrelated sheet stays until it's ended, the question never shows afterwards, and the reopened
+// library can switch notes. Then a real attached question ended with Cancel and no click unlocks.
+history.choice = .keep
+app.applyHistorySetting()
+let realA = try store.createNote().id, realB = try store.createNote().id
+try store.saveSource(realA, text: "Real A.", context: ""); try store.saveSource(realB, text: "Real B.", context: "")
+app.library!.reload(); app.library!.open(realA)
+app.sourceRevisionToken = { $0 == realA ? "rev-real" : nil }
+var realUpdates: [(Error?) -> Void] = []
+app.applySourceUpdate = { _, _, _, _, done in realUpdates.append(done) }
+app.confirmReplaceSource = AppDelegate.confirmReplaceSource
+app.updateSourceAction()
+let blocker = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 60), styleMask: [.titled], backing: .buffered, defer: true)
+realUpdates[0](LibraryError.sourceEditedSinceImport)  // Ends the progress sheet, then asks.
+spin()
+let realQuestion = app.window.attachedSheet
+verify(realQuestion is NSPanel && app.sourceConfirm != nil, "The real replace question didn't show")
+app.window.endSheet(realQuestion!, returnCode: .cancel)
+spin()
+verify(app.sourceConfirm == nil && app.canSwitchNotes && app.window.attachedSheet == nil, "Ending the real question with Cancel, no click, left notes locked")
+app.updateSourceAction()
+app.window.beginSheet(blocker)
+realUpdates[1](LibraryError.sourceEditedSinceImport)
+spin()
+verify(app.window.attachedSheet === blocker && app.window.sheets.count == 2 && app.sourceConfirm != nil, "The question didn't queue behind the unrelated sheet")
+history.choice = .dontKeep
+app.applyHistorySetting()
+spin()
+verify(app.window.attachedSheet === blocker, "Turning history off ended the unrelated sheet")
+app.window.endSheet(blocker)
+spin(0.3)
+verify(app.window.attachedSheet == nil && app.window.sheets.isEmpty, "The retired question showed after the unrelated sheet ended")
+history.choice = .keep
+app.applyHistorySetting()
+app.library!.open(realA); app.library!.open(realB)
+verify(app.currentNoteID == realB && realUpdates.count == 2, "The reopened library couldn't switch notes, or the retired question replaced a source")
+app.confirmReplaceSource = AppDelegate.confirmReplaceSource
+
 defaults.removePersistentDomain(forName: suite)
 print("Passed \(libraryChecks) library UI checks. In-memory library; no network, model requests or clipboard writes.")
 exit(0)
