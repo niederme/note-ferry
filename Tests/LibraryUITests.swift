@@ -1134,6 +1134,52 @@ verify(app.showingQuestions && app.contextPane.answers.fields.count == 1, "An im
 let importedRows = app.inspectorGroups().flatMap(\.1)
 verify(importedRows.contains { $0 == ("From", "Wispr Flow") } && importedRows.contains { $0.0 == "Date" && $0.1.contains("from Wispr Flow") },
        "Details don't say the note came from Wispr Flow")
+// S42: a revised meeting shows Update Source with a notice; other notes don't.
+app.noteHasRevision = { $0 == imported.note.id }
+app.library!.open(firstID)
+verify(app.updateSourceButton.isHidden, "Update Source showed on a note Wispr Flow didn't revise")
+app.library!.open(imported.note.id)
+verify(!app.updateSourceButton.isHidden && app.updateSourceButton.isEnabled && app.detail.stringValue.contains("newer transcript"),
+       "A revised meeting didn't offer Update Source")
+// Update Source runs off the main thread: while it's out, the note can't be edited, switched or
+// summarized. On an edited source it asks first, bound to that note, revision and local version.
+let otherNoteID = try store.createNote().id
+try store.saveSource(otherNoteID, text: "Another note.", context: "")
+var updates: [(id: UUID, token: String, revision: UUID?, replacing: Bool, done: (Error?) -> Void)] = []
+var askedToReplace: ((Bool) -> Void)?
+app.sourceRevisionToken = { $0 == imported.note.id ? "rev-1" : nil }
+app.applySourceUpdate = { id, token, revision, replacing, done in updates.append((id, token, revision, replacing, done)) }
+app.confirmReplaceSource = { _, done in askedToReplace = done; return {} }
+let localRevision = app.openedNote?.revisionID
+app.updateSourceAction()
+verify(updates.count == 1 && updates[0].id == imported.note.id && updates[0].revision == localRevision && !updates[0].replacing,
+       "Update Source didn't start for the open note and its version")
+verify(!app.canSwitchNotes && app.window.attachedSheet != nil, "The window took input while the note's source was updating")
+app.library!.open(otherNoteID)
+app.updateSourceAction()
+verify(app.currentNoteID == imported.note.id && updates.count == 1, "A second update or a note switch got through mid-update")
+updates[0].done(LibraryError.sourceEditedSinceImport)
+verify(!app.canSwitchNotes && askedToReplace != nil, "An edited source wasn't asked about, or notes could switch under the question")
+app.library!.open(otherNoteID)
+verify(app.currentNoteID == imported.note.id, "Notes switched while the replace question was up")
+askedToReplace?(false)
+verify(updates.count == 1 && app.canSwitchNotes, "Cancelling the question updated the source, or left notes locked")
+askedToReplace = nil
+app.updateSourceAction()
+updates[1].done(LibraryError.sourceEditedSinceImport)
+app.sourceRevisionToken = { $0 == imported.note.id ? "rev-2" : nil }
+askedToReplace?(true)
+verify(updates.count == 2, "A revision that changed while asking was applied")
+askedToReplace = nil
+app.updateSourceAction()
+updates[2].done(LibraryError.sourceEditedSinceImport)
+askedToReplace?(true)
+verify(updates.count == 4 && updates[3].token == "rev-2" && updates[3].replacing && updates[3].revision == app.openedNote?.revisionID,
+       "Confirming Update Source didn't replace the source for that version")
+updates[3].done(nil)
+verify(app.detail.stringValue.contains("Source updated") && app.canSwitchNotes && app.window.attachedSheet == nil, "A finished update didn't say so or unlock the window")
+app.confirmReplaceSource = AppDelegate.confirmReplaceSource
+app.noteHasRevision = { _ in false }
 app.library!.open(firstID)
 // And an answer changed in Context on a note with no summary yet.
 let answerRunID = try store.createNote().id
@@ -1190,6 +1236,121 @@ app.meetingImports.onOpenNote?(imported.note.id)
 verify(app.preview.string == "Not kept either" && app.library == nil, "Clicking an import notification with history off cleared the editor")
 history.choice = .keep
 app.applyHistorySetting()
+
+// Update Source still out when history goes away: turning history off, or Delete All History,
+// ends it, and its late result changes nothing on screen.
+app.library!.open(imported.note.id)
+app.sourceRevisionToken = { $0 == imported.note.id ? "rev-3" : nil }
+var lateUpdates: [(Error?) -> Void] = []
+app.applySourceUpdate = { _, _, _, _, done in lateUpdates.append(done) }
+app.updateSourceAction()
+verify(lateUpdates.count == 1 && app.window.attachedSheet != nil, "Update Source didn't cover the window while it ran")
+// An agent can't change or move that note meanwhile; other notes are unaffected.
+agentClient.setLevel(.allowed, for: .move)
+agentSettings.update(agentClient)
+func agentCall(_ name: String, _ arguments: [String: Any]) throws -> String {
+    let request: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": name, "arguments": arguments]]
+    let response = try JSONSerialization.jsonObject(with: agent.handle(AutomationMCP.encode(request))!) as! [String: Any]
+    let result = response["result"] as? [String: Any]
+    guard result?["isError"] as? Bool == true else { return "ok" }
+    return ((result?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "error"
+}
+let updatingRevision = try store.note(imported.note.id).revisionID!.uuidString
+verify(try agentCall("update_note", ["id": imported.note.id.uuidString, "revision": updatingRevision, "markdown": "# Agent"]).contains("updating this note’s source"),
+       "An agent edited a note while Update Source was replacing its source")
+verify(try agentCall("move_note", ["id": imported.note.id.uuidString, "folder_id": NSNull()]).contains("updating this note’s source"),
+       "An agent moved a note while Update Source was replacing its source")
+verify(try store.note(imported.note.id).revisionID?.uuidString == updatingRevision, "An agent's change reached the updating note")
+let otherSummarized = try store.notes(in: .all).first { $0.id != imported.note.id && $0.hasResult }!
+let elsewhere = try agentCall("update_note", ["id": otherSummarized.id.uuidString, "revision": otherSummarized.revisionID!.uuidString, "markdown": "# Agent edit elsewhere"])
+verify(elsewhere == "ok", "An agent's edit to another note was refused during Update Source: \(elsewhere)")
+// The replace question is part of the update: turning history off retires it, so a late
+// Update Source answer does nothing, even with the same note and offer back after reopening.
+var lateAnswer: ((Bool) -> Void)?
+// Teardown dismisses only this question: an unrelated sheet on the window stays.
+var questionDismissed = false
+app.confirmReplaceSource = { _, done in lateAnswer = done; return { questionDismissed = true } }
+let unrelatedSheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 60), styleMask: [.titled], backing: .buffered, defer: true)
+lateUpdates[0](LibraryError.sourceEditedSinceImport)
+verify(lateAnswer != nil && app.sourceConfirm != nil, "An edited source wasn't asked about")
+app.window.beginSheet(unrelatedSheet)
+// While it's asked, a notification for another note can't switch away from the note it's about.
+let askedNote = app.currentNoteID
+app.meetingImports.onOpenNote?(otherNoteID)
+verify(app.currentNoteID == askedNote, "A notification switched notes while the replace question was up")
+verify(try agentCall("update_note", ["id": imported.note.id.uuidString, "revision": updatingRevision, "markdown": "# Agent"]).contains("updating this note’s source"),
+       "An agent edited a note while its replace question was up")
+history.choice = .dontKeep
+app.applyHistorySetting()
+verify(app.sourceConfirm == nil && questionDismissed, "Turning history off left the replace question up")
+verify(app.window.attachedSheet === unrelatedSheet, "Turning history off dismissed an unrelated sheet")
+app.window.endSheet(unrelatedSheet)
+history.choice = .keep
+app.applyHistorySetting()
+app.library!.open(imported.note.id)
+lateAnswer?(true)
+verify(lateUpdates.count == 1, "Answering a question from before history was turned off replaced the source")
+app.confirmReplaceSource = AppDelegate.confirmReplaceSource
+app.updateSourceAction()
+history.choice = .dontKeep
+app.applyHistorySetting()
+verify(app.library == nil && app.window.attachedSheet == nil, "Turning history off during an update left the window covered")
+history.choice = .keep
+app.applyHistorySetting()
+app.library!.open(imported.note.id)
+app.updateSourceAction()
+lateUpdates[1](nil)
+verify(app.window.attachedSheet != nil && !app.detail.stringValue.contains("Source updated"),
+       "A result from before history was turned off ended or reported the newer update")
+// Delete All History with the real replace question up: it's dismissed with the note.
+lateUpdates[2](LibraryError.sourceEditedSinceImport)
+verify(app.sourceConfirm != nil && app.window.attachedSheet != nil, "The replace question didn't show")
+app.confirmHistoryCommand = { _, _, _ in true }
+verify(app.runHistoryCommand(.deleteAllHistory) != nil && app.window.attachedSheet == nil && app.currentNoteID == nil && app.sourceConfirm == nil,
+       "Delete All History left the replace question up, the note open or the window covered")
+verify(app.preview.string.isEmpty && lateUpdates.count == 3, "Deleted text stayed in the editor, or the dismissed question replaced a source")
+
+// The real replace question, queued behind an unrelated sheet: History Off retires it, the
+// unrelated sheet stays until it's ended, the question never shows afterwards, and the reopened
+// library can switch notes. Then a real attached question ended with Cancel and no click unlocks.
+history.choice = .keep
+app.applyHistorySetting()
+let realA = try store.createNote().id, realB = try store.createNote().id
+try store.saveSource(realA, text: "Real A.", context: ""); try store.saveSource(realB, text: "Real B.", context: "")
+app.library!.reload(); app.library!.open(realA)
+app.sourceRevisionToken = { $0 == realA ? "rev-real" : nil }
+var realUpdates: [(Error?) -> Void] = []
+app.applySourceUpdate = { _, _, _, _, done in realUpdates.append(done) }
+app.confirmReplaceSource = AppDelegate.confirmReplaceSource
+app.updateSourceAction()
+let blocker = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 60), styleMask: [.titled], backing: .buffered, defer: true)
+realUpdates[0](LibraryError.sourceEditedSinceImport)  // Ends the progress sheet, then asks.
+spin()
+let realQuestion = app.window.attachedSheet
+verify(realQuestion is NSPanel && app.sourceConfirm != nil, "The real replace question didn't show")
+// An agent asking to summarize another note can't switch away under the question.
+verify(throws: { try app.automationSummarize(realB, provider: app.selectedProvider) }, "An agent's summarize was accepted while the replace question was up")
+verify(app.currentNoteID == realA && app.window.attachedSheet === realQuestion, "An agent's summarize switched notes under the replace question")
+app.window.endSheet(realQuestion!, returnCode: .cancel)
+spin()
+verify(app.sourceConfirm == nil && app.canSwitchNotes && app.window.attachedSheet == nil, "Ending the real question with Cancel, no click, left notes locked")
+app.updateSourceAction()
+app.window.beginSheet(blocker)
+realUpdates[1](LibraryError.sourceEditedSinceImport)
+spin()
+verify(app.window.attachedSheet === blocker && app.window.sheets.count == 2 && app.sourceConfirm != nil, "The question didn't queue behind the unrelated sheet")
+history.choice = .dontKeep
+app.applyHistorySetting()
+spin()
+verify(app.window.attachedSheet === blocker, "Turning history off ended the unrelated sheet")
+app.window.endSheet(blocker)
+spin(0.3)
+verify(app.window.attachedSheet == nil && app.window.sheets.isEmpty, "The retired question showed after the unrelated sheet ended")
+history.choice = .keep
+app.applyHistorySetting()
+app.library!.open(realA); app.library!.open(realB)
+verify(app.currentNoteID == realB && realUpdates.count == 2, "The reopened library couldn't switch notes, or the retired question replaced a source")
+app.confirmReplaceSource = AppDelegate.confirmReplaceSource
 
 defaults.removePersistentDomain(forName: suite)
 print("Passed \(libraryChecks) library UI checks. In-memory library; no network, model requests or clipboard writes.")

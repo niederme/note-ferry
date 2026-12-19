@@ -154,6 +154,7 @@ extension AppDelegate {
         if heldSummaries[id] != nil && !viewingDeletedNote {
             detail.stringValue = "A summary finished after you changed this note, so it wasn’t applied. Choose Review Held Summary to use it or discard it."
         }
+        refreshSourceUpdate()
         if let failure = failedRuns.removeValue(forKey: id) {
             let shown = operation
             operation = failure.operation

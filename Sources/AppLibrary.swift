@@ -16,7 +16,7 @@ extension AppDelegate {
     /// With notes kept, a running summary doesn't hold the window: it finishes for its own note
     /// while another one is open (S14). An interview still does, because it asks in a sheet.
     var canSwitchNotes: Bool {
-        guard interview == nil else { return false }
+        guard interview == nil, sourceUpdateNoteID == nil, sourceConfirm == nil else { return false }
         return library != nil || (mode != .processing && !isRunningSummary)
     }
 
@@ -80,6 +80,7 @@ extension AppDelegate {
     @discardableResult
     func closeLibrary() -> Bool {
         guard library != nil else { return true }
+        endSourceUpdate()  // Its result no longer applies to anything on screen.
         guard flushNote() else { return false }
         // Context only exists in the library: leave it for the plain editor first.
         let leavingContext = showingQuestions
@@ -259,6 +260,7 @@ extension AppDelegate {
     }
 
     func clearNoteEditor() {
+        updateSourceButton.isHidden = true
         detachRunView()
         viewingDeletedNote = false
         newTranscript()
@@ -470,6 +472,7 @@ extension AppDelegate {
                 message = count == 1 ? "Deleted 1 discarded source." : "Deleted \(count) discarded sources."
             case .deleteAllHistory:
                 _ = try store.deleteAllHistory()
+                endSourceUpdate()
                 sourceAutosaver?.discard()
                 bodyAutosaver?.discard()
                 summaryUndo = nil
